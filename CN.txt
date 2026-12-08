@@ -1,0 +1,3411 @@
+================================================================================
+COMPUTER NETWORKS LAB - ALL C++ PROGRAMS
+================================================================================
+
+================================================================================
+FILE: CRC\CRCReceiver.cpp
+================================================================================
+/*
+ * Experiment 5 : CRC (Cyclic Redundancy Check) - RECEIVER
+ * TCP port 5002. Start this FIRST, then run CRCSender.
+ *
+ * Compile : g++ CRCReceiver.cpp -o CRCReceiver -lws2_32
+ * Run     : CRCReceiver
+ */
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <winsock2.h>
+#pragma comment(lib, "ws2_32.lib")
+using namespace std;
+
+const int PORT = 5002;
+
+bool sendLine(SOCKET s, const string& line) {
+    string t = line + "\n";
+    return send(s, t.c_str(), (int)t.size(), 0) > 0;
+}
+
+bool recvLine(SOCKET s, string& line) {
+    line.clear();
+    char c;
+    while (recv(s, &c, 1, 0) > 0) {
+        if (c == '\n') return true;
+        if (c != '\r') line += c;
+    }
+    return !line.empty();
+}
+
+string mod2Remainder(string a, const string& gen) {
+    for (size_t i = 0; i + gen.size() <= a.size(); i++)
+        if (a[i] == '1')
+            for (size_t j = 0; j < gen.size(); j++) a[i + j] = (a[i + j] == gen[j]) ? '0' : '1';
+    return a.substr(a.size() - (gen.size() - 1));
+}
+
+bool allZero(const string& s) { return s.find('1') == string::npos; }
+
+string bitsToText(const string& bits) {
+    string t;
+    for (size_t i = 0; i + 8 <= bits.size(); i += 8) t += (char)stoi(bits.substr(i, 8), nullptr, 2);
+    return t;
+}
+
+int main() {
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+
+    SOCKET server = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = INADDR_ANY;
+    addr.sin_port = htons(PORT);
+    if (bind(server, (sockaddr*)&addr, sizeof(addr)) != 0) {
+        cout << "bind() failed on port " << PORT << endl;
+        return 1;
+    }
+    listen(server, 5);
+    cout << "CRC Receiver started. Waiting for sender on port " << PORT << " ..." << endl;
+
+    sockaddr_in cli{};
+    int cliLen = sizeof(cli);
+    SOCKET s = accept(server, (sockaddr*)&cli, &cliLen);
+    cout << "Connected to sender : " << inet_ntoa(cli.sin_addr) << endl;
+
+    string line;
+    while (recvLine(s, line)) {
+        if (line == "EXIT") break;
+        istringstream in(line);
+        string tag, gen, code, kind;
+        in >> tag >> gen >> code >> kind;
+        bool isText = (kind == "T");
+        size_t r = gen.size() - 1;
+
+        cout << "\n------------------------------------------\n";
+        cout << "Generator polynomial : " << gen << "\n";
+        cout << "Received codeword    : " << code << "\n";
+        string rem = mod2Remainder(code, gen);
+        cout << "Remainder            : " << rem << "\n";
+
+        string reply;
+        if (allZero(rem)) {
+            string data = code.substr(0, code.size() - r);
+            cout << "Result               : Remainder is ZERO -> NO ERROR\n";
+            cout << "Data bits            : " << data << "\n";
+            if (isText) cout << "Data as text         : " << bitsToText(data) << "\n";
+            reply = "ACK - no error";
+        } else {
+            cout << "Result               : Remainder is NON-ZERO -> ERROR DETECTED\n";
+            int found = 0, foundPos = -1;
+            for (size_t i = 0; i < code.size(); i++) {
+                string t = code;
+                t[i] = (t[i] == '0') ? '1' : '0';
+                if (allZero(mod2Remainder(t, gen))) { found++; foundPos = (int)i; }
+            }
+            if (found == 1) {
+                string fixed = code;
+                fixed[foundPos] = (fixed[foundPos] == '0') ? '1' : '0';
+                string data = fixed.substr(0, fixed.size() - r);
+                cout << "Single-bit error at position " << foundPos + 1 << " -> CORRECTED\n";
+                cout << "Corrected codeword   : " << fixed << "\n";
+                cout << "Data bits            : " << data << "\n";
+                if (isText) cout << "Data as text         : " << bitsToText(data) << "\n";
+                reply = "ACK - error at bit " + to_string(foundPos + 1) + " corrected";
+            } else {
+                cout << "Error cannot be located uniquely -> requesting retransmission (NAK)\n";
+                reply = "NAK - error detected, please retransmit";
+            }
+        }
+        cout.flush();
+        sendLine(s, reply);
+    }
+    closesocket(s);
+    closesocket(server);
+    WSACleanup();
+    cout << "Receiver closed." << endl;
+    return 0;
+}
+
+
+================================================================================
+FILE: CRC\CRCSender.cpp
+================================================================================
+/*
+ * Experiment 5 : CRC (Cyclic Redundancy Check) - SENDER
+ * Start AFTER CRCReceiver.
+ *
+ * Compile : g++ CRCSender.cpp -o CRCSender -lws2_32
+ * Run     : CRCSender               (asks for receiver IP)
+ *           CRCSender 192.168.1.5
+ */
+#include <iostream>
+#include <string>
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#pragma comment(lib, "ws2_32.lib")
+using namespace std;
+
+const int PORT = 5002;
+
+bool sendLine(SOCKET s, const string& line) {
+    string t = line + "\n";
+    return send(s, t.c_str(), (int)t.size(), 0) > 0;
+}
+
+bool recvLine(SOCKET s, string& line) {
+    line.clear();
+    char c;
+    while (recv(s, &c, 1, 0) > 0) {
+        if (c == '\n') return true;
+        if (c != '\r') line += c;
+    }
+    return !line.empty();
+}
+
+string trim(const string& s) {
+    size_t a = s.find_first_not_of(" \t\r\n"), b = s.find_last_not_of(" \t\r\n");
+    return a == string::npos ? "" : s.substr(a, b - a + 1);
+}
+
+string mod2Remainder(string a, const string& gen, bool showSteps) {
+    if (showSteps) cout << "\nModulo-2 division steps:\n  " << a << "\n";
+    for (size_t i = 0; i + gen.size() <= a.size(); i++) {
+        if (a[i] == '1') {
+            for (size_t j = 0; j < gen.size(); j++) a[i + j] = (a[i + j] == gen[j]) ? '0' : '1';
+            if (showSteps) {
+                cout << "  " << string(i, ' ') << gen << "   (XOR)\n";
+                cout << "  " << a << "\n";
+            }
+        }
+    }
+    return a.substr(a.size() - (gen.size() - 1));
+}
+
+int main(int argc, char** argv) {
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+
+    string ip = (argc > 1) ? argv[1] : "";
+    if (ip.empty()) {
+        cout << "Enter receiver IP (press Enter for 127.0.0.1): ";
+        getline(cin, ip);
+        ip = trim(ip);
+        if (ip.empty()) ip = "127.0.0.1";
+    }
+
+    SOCKET s = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(PORT);
+    inet_pton(AF_INET, ip.c_str(), &addr.sin_addr);
+    if (connect(s, (sockaddr*)&addr, sizeof(addr)) != 0) {
+        cout << "connect() to " << ip << ":" << PORT << " failed." << endl;
+        return 1;
+    }
+    cout << "Connected to receiver " << ip << ":" << PORT << endl;
+
+    while (true) {
+        cout << "\nEnter data (binary like 1101011011 OR any text) or 'exit': ";
+        string input;
+        if (!getline(cin, input)) break;
+        input = trim(input);
+        if (input == "exit" || input == "EXIT") break;
+        if (input.empty()) continue;
+
+        string data;
+        bool isText;
+        if (input.find_first_not_of("01") == string::npos) {
+            data = input;
+            isText = false;
+        } else {
+            isText = true;
+            for (unsigned char c : input)
+                for (int i = 7; i >= 0; i--) data += ((c >> i) & 1) ? '1' : '0';
+            cout << "Text converted to 8-bit ASCII: " << data << "\n";
+        }
+
+        cout << "Enter generator polynomial in binary (Enter for 1011 = x^3+x+1): ";
+        string gen;
+        getline(cin, gen);
+        gen = trim(gen);
+        if (gen.empty()) gen = "1011";
+        if (gen.size() < 2 || gen.find_first_not_of("01") != string::npos || gen.front() != '1' || gen.back() != '1') {
+            cout << "Generator must be binary, start and end with 1.\n";
+            continue;
+        }
+
+        size_t r = gen.size() - 1;
+        string padded = data + string(r, '0');
+        cout << "Data                 : " << data << "\n";
+        cout << "Generator            : " << gen << "   (degree r = " << r << ")\n";
+        cout << "Data + " << r << " zeros       : " << padded << "\n";
+
+        string rem = mod2Remainder(padded, gen, data.size() <= 24);
+        string code = data + rem;
+        cout << "\nCRC (remainder)      : " << rem << "\n";
+        cout << "Transmitted codeword : " << code << "\n";
+
+        cout << "Enter bit position (1-" << code.size() << ") to corrupt, 0 for no error: ";
+        string t;
+        getline(cin, t);
+        int pos = 0;
+        try { pos = stoi(t); } catch (...) { pos = 0; }
+        if (pos >= 1 && pos <= (int)code.size()) {
+            code[pos - 1] = (code[pos - 1] == '0') ? '1' : '0';
+            cout << "Bit " << pos << " flipped. Sending : " << code << "\n";
+        }
+        sendLine(s, "CRC " + gen + " " + code + " " + (isText ? "T" : "B"));
+        string reply;
+        recvLine(s, reply);
+        cout << "Receiver replied -> " << reply << endl;
+    }
+    sendLine(s, "EXIT");
+    closesocket(s);
+    WSACleanup();
+    cout << "Sender closed." << endl;
+    return 0;
+}
+
+
+================================================================================
+FILE: DNS_Lookup\DnsLookup.cpp
+================================================================================
+/*
+ * Experiment 17 : DNS Lookup (URL <-> IP address)
+ *
+ * Compile : g++ DnsLookup.cpp -o DnsLookup -lws2_32
+ * Run     : DnsLookup
+ */
+#include <cstring>
+#include <iostream>
+#include <string>
+#include <vector>
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#pragma comment(lib, "ws2_32.lib")
+using namespace std;
+
+string trim(const string& s) {
+    size_t a = s.find_first_not_of(" \t\r\n"), b = s.find_last_not_of(" \t\r\n");
+    return a == string::npos ? "" : s.substr(a, b - a + 1);
+}
+
+string cleanHost(string s) {
+    size_t p = s.find("://");
+    if (p != string::npos) s = s.substr(p + 3);
+    p = s.find('/');
+    if (p != string::npos) s = s.substr(0, p);
+    return s;
+}
+
+bool isIp(const string& s, int& family) {
+    unsigned char buf[16];
+    if (inet_pton(AF_INET, s.c_str(), buf) == 1) { family = AF_INET; return true; }
+    if (inet_pton(AF_INET6, s.c_str(), buf) == 1) { family = AF_INET6; return true; }
+    return false;
+}
+
+void reverseLookup(const string& ip, int family) {
+    sockaddr_storage ss{};
+    socklen_t len;
+    if (family == AF_INET) {
+        sockaddr_in* a = (sockaddr_in*)&ss;
+        a->sin_family = AF_INET;
+        inet_pton(AF_INET, ip.c_str(), &a->sin_addr);
+        len = sizeof(sockaddr_in);
+    } else {
+        sockaddr_in6* a = (sockaddr_in6*)&ss;
+        a->sin6_family = AF_INET6;
+        inet_pton(AF_INET6, ip.c_str(), &a->sin6_addr);
+        len = sizeof(sockaddr_in6);
+    }
+    char host[NI_MAXHOST];
+    cout << "Reverse lookup (IP -> Name)\n";
+    cout << "  IP address : " << ip << "\n";
+    if (getnameinfo((sockaddr*)&ss, len, host, sizeof(host), NULL, 0, NI_NAMEREQD) == 0)
+        cout << "  Host name  : " << host << endl;
+    else
+        cout << "  Host name  : <no PTR record found for this IP>" << endl;
+}
+
+void forwardLookup(const string& host) {
+    addrinfo hints{}, *res = NULL;
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = AI_CANONNAME;
+    if (getaddrinfo(host.c_str(), NULL, &hints, &res) != 0 || res == NULL) {
+        cout << "  Could not resolve \"" << host << "\" (unknown host / no internet)" << endl;
+        return;
+    }
+    cout << "Forward lookup (Name -> IP)\n";
+    cout << "  Host name      : " << host << "\n";
+    if (res->ai_canonname && host != res->ai_canonname)
+        cout << "  Canonical name : " << res->ai_canonname << "\n";
+    vector<string> seen;
+    for (addrinfo* p = res; p != NULL; p = p->ai_next) {
+        char buf[INET6_ADDRSTRLEN];
+        void* addr = (p->ai_family == AF_INET) ? (void*)&((sockaddr_in*)p->ai_addr)->sin_addr
+                                               : (void*)&((sockaddr_in6*)p->ai_addr)->sin6_addr;
+        inet_ntop(p->ai_family, addr, buf, sizeof(buf));
+        bool dup = false;
+        for (const string& s : seen) if (s == buf) dup = true;
+        if (dup) continue;
+        seen.push_back(buf);
+        cout << "  " << (p->ai_family == AF_INET ? "IPv4 (A)   " : "IPv6 (AAAA)") << "    : " << buf << "\n";
+    }
+    cout.flush();
+    freeaddrinfo(res);
+}
+
+int main() {
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+
+    cout << "===== DNS LOOKUP (URL <-> IP) =====\n";
+    while (true) {
+        cout << "\nEnter a URL/host name or an IP address ('exit' to quit): ";
+        string input;
+        if (!getline(cin, input)) break;
+        input = trim(input);
+        if (input == "exit" || input == "EXIT") break;
+        if (input.empty()) continue;
+        int family;
+        if (isIp(input, family)) reverseLookup(input, family);
+        else forwardLookup(cleanHost(input));
+    }
+
+    WSACleanup();
+    cout << "Bye." << endl;
+    return 0;
+}
+
+
+================================================================================
+FILE: Go_Back_N\GoBackNReceiver.cpp
+================================================================================
+/*
+ * Experiment 7 : Go-Back-N Sliding Window Protocol - RECEIVER
+ * UDP port 5004. Start this FIRST.
+ *
+ * Compile : g++ GoBackNReceiver.cpp -o GoBackNReceiver -lws2_32
+ * Run     : GoBackNReceiver
+ */
+#include <iostream>
+#include <set>
+#include <sstream>
+#include <string>
+#include <winsock2.h>
+#pragma comment(lib, "ws2_32.lib")
+using namespace std;
+
+const int PORT = 5004;
+
+int main() {
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+
+    cout << "Frame numbers to simulate as LOST (e.g. 2 5, Enter = none): ";
+    string line;
+    getline(cin, line);
+    for (char& c : line) if (c == ',') c = ' ';
+    istringstream lin(line);
+    set<int> lose;
+    int x;
+    while (lin >> x) lose.insert(x);
+
+    SOCKET sock = socket(AF_INET, SOCK_DGRAM, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = INADDR_ANY;
+    addr.sin_port = htons(PORT);
+    if (bind(sock, (sockaddr*)&addr, sizeof(addr)) != 0) {
+        cout << "bind() failed on UDP port " << PORT << endl;
+        return 1;
+    }
+    cout << "\nGo-Back-N receiver listening on UDP port " << PORT << " ..." << endl;
+
+    int expected = 0;
+    char buf[1024];
+    while (true) {
+        sockaddr_in from{};
+        int fromLen = sizeof(from);
+        int n = recvfrom(sock, buf, sizeof(buf) - 1, 0, (sockaddr*)&from, &fromLen);
+        if (n <= 0) continue;
+        buf[n] = '\0';
+        string msg(buf);
+
+        if (msg == "END") {
+            cout << "\nSender finished. Frames delivered: " << expected << endl;
+            break;
+        }
+
+        istringstream in(msg);
+        string tag;
+        int f;
+        in >> tag >> f;
+
+        if (lose.erase(f)) {
+            cout << "[X] Frame " << f << " LOST in channel (simulated)" << endl;
+            continue;
+        }
+        if (f == expected) {
+            cout << "[R] Frame " << f << " received in order -> delivered" << endl;
+            expected++;
+        } else {
+            cout << "[D] Frame " << f << " out of order (expecting " << expected << ") -> DISCARDED" << endl;
+        }
+
+        int ackNo = expected - 1;
+        string ack = "ACK " + to_string(ackNo);
+        sendto(sock, ack.c_str(), (int)ack.size(), 0, (sockaddr*)&from, sizeof(from));
+        cout << "    Sent ACK " << ackNo << (ackNo < 0 ? " (nothing received yet)" : "") << endl;
+    }
+
+    closesocket(sock);
+    WSACleanup();
+    return 0;
+}
+
+
+================================================================================
+FILE: Go_Back_N\GoBackNSender.cpp
+================================================================================
+/*
+ * Experiment 7 : Go-Back-N Sliding Window Protocol - SENDER
+ * Start AFTER GoBackNReceiver.
+ *
+ * Compile : g++ GoBackNSender.cpp -o GoBackNSender -lws2_32
+ * Run     : GoBackNSender               (asks for receiver IP)
+ *           GoBackNSender 192.168.1.5
+ */
+#include <algorithm>
+#include <chrono>
+#include <iostream>
+#include <string>
+#include <thread>
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#pragma comment(lib, "ws2_32.lib")
+using namespace std;
+
+const int PORT = 5004;
+const int TIMEOUT_MS = 2000;
+
+long long nowMs() {
+    return chrono::duration_cast<chrono::milliseconds>(chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+void sendFrame(SOCKET sock, const sockaddr_in& to, int f, bool resend) {
+    string msg = "FRAME " + to_string(f) + " Data-" + to_string(f);
+    sendto(sock, msg.c_str(), (int)msg.size(), 0, (sockaddr*)&to, sizeof(to));
+    cout << (resend ? "[S] RE-sent frame " : "[S] Sent frame ") << f << endl;
+    this_thread::sleep_for(chrono::milliseconds(300));
+}
+
+int main(int argc, char** argv) {
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+
+    string ip = (argc > 1) ? argv[1] : "";
+    if (ip.empty()) {
+        cout << "Enter receiver IP (press Enter for 127.0.0.1): ";
+        getline(cin, ip);
+        if (ip.empty()) ip = "127.0.0.1";
+    }
+
+    int total, N;
+    cout << "Enter total number of frames: ";
+    cin >> total;
+    cout << "Enter window size N (e.g. 4): ";
+    cin >> N;
+
+    SOCKET sock = socket(AF_INET, SOCK_DGRAM, 0);
+    sockaddr_in to{};
+    to.sin_family = AF_INET;
+    to.sin_port = htons(PORT);
+    inet_pton(AF_INET, ip.c_str(), &to.sin_addr);
+
+    int base = 0, next = 0;
+    long long timerStart = nowMs();
+    char buf[1024];
+
+    while (base < total) {
+        while (next < base + N && next < total) {
+            if (base == next) timerStart = nowMs();
+            sendFrame(sock, to, next, false);
+            next++;
+        }
+        cout << "    Window = [" << base << " .. " << min(base + N, total) - 1 << "]" << endl;
+
+        long long remaining = TIMEOUT_MS - (nowMs() - timerStart);
+        int n = -1;
+        if (remaining > 0) {
+            DWORD tv = (DWORD)remaining;
+            setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv, sizeof(tv));
+            sockaddr_in from{};
+            int fromLen = sizeof(from);
+            n = recvfrom(sock, buf, sizeof(buf) - 1, 0, (sockaddr*)&from, &fromLen);
+        }
+
+        if (n > 0) {
+            buf[n] = '\0';
+            int ack = stoi(string(buf).substr(4));
+            if (ack >= base) {
+                cout << "[A] Received ACK " << ack << " (cumulative) -> window slides" << endl;
+                base = ack + 1;
+                timerStart = nowMs();
+            } else {
+                cout << "[A] Received duplicate ACK " << ack << " - ignored" << endl;
+            }
+        } else {
+            cout << "[T] TIMEOUT for frame " << base << " -> GO BACK and resend frames "
+                 << base << " to " << next - 1 << endl;
+            timerStart = nowMs();
+            for (int i = base; i < next; i++) sendFrame(sock, to, i, true);
+        }
+    }
+
+    string endMsg = "END";
+    sendto(sock, endMsg.c_str(), (int)endMsg.size(), 0, (sockaddr*)&to, sizeof(to));
+    cout << "\nAll " << total << " frames sent and acknowledged." << endl;
+    closesocket(sock);
+    WSACleanup();
+    return 0;
+}
+
+
+================================================================================
+FILE: Hamming_Code\HammingReceiver.cpp
+================================================================================
+/*
+ * Experiment 4 : Hamming Code Error Detection and Correction - RECEIVER
+ * TCP port 5001. Start this FIRST, then run HammingSender.
+ *
+ * Compile : g++ HammingReceiver.cpp -o HammingReceiver -lws2_32
+ * Run     : HammingReceiver
+ */
+#include <iostream>
+#include <string>
+#include <vector>
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#pragma comment(lib, "ws2_32.lib")
+using namespace std;
+
+const int PORT = 5001;
+
+bool sendLine(SOCKET s, const string& line) {
+    string t = line + "\n";
+    return send(s, t.c_str(), (int)t.size(), 0) > 0;
+}
+
+bool recvLine(SOCKET s, string& line) {
+    line.clear();
+    char c;
+    while (recv(s, &c, 1, 0) > 0) {
+        if (c == '\n') return true;
+        if (c != '\r') line += c;
+    }
+    return !line.empty();
+}
+
+bool isPowerOfTwo(int x) { return (x & (x - 1)) == 0; }
+
+int main() {
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+
+    SOCKET server = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = INADDR_ANY;
+    addr.sin_port = htons(PORT);
+    if (bind(server, (sockaddr*)&addr, sizeof(addr)) != 0) {
+        cout << "bind() failed on port " << PORT << endl;
+        return 1;
+    }
+    listen(server, 5);
+    cout << "Hamming Receiver started. Waiting for sender on port " << PORT << " ..." << endl;
+
+    sockaddr_in cli{};
+    int cliLen = sizeof(cli);
+    SOCKET s = accept(server, (sockaddr*)&cli, &cliLen);
+    cout << "Connected to sender : " << inet_ntoa(cli.sin_addr) << endl;
+
+    string line, message;
+    while (recvLine(s, line)) {
+        if (line == "EXIT") break;
+        int n = (int)line.size();
+        vector<int> code(n + 1); // 1-based
+        for (int i = 0; i < n; i++) code[i + 1] = line[i] - '0';
+
+        cout << "\n------------------------------------------\n";
+        cout << "Received codeword        : " << line << "  (" << n << " bits)\n";
+
+        int syndrome = 0;
+        for (int p = 1; p <= n; p <<= 1) {
+            int parity = 0;
+            string covered;
+            for (int pos = 1; pos <= n; pos++)
+                if (pos & p) { parity ^= code[pos]; covered += to_string(pos) + " "; }
+            covered.pop_back();
+            cout << "Check P" << p << " (positions " << covered << ") = " << parity << "\n";
+            if (parity != 0) syndrome += p;
+        }
+
+        string status;
+        if (syndrome == 0) {
+            status = "No error detected.";
+        } else if (syndrome <= n) {
+            status = "ERROR detected at bit position " + to_string(syndrome) + " -> corrected.";
+            code[syndrome] ^= 1;
+        } else {
+            status = "Error detected (syndrome " + to_string(syndrome) + " out of range) - cannot correct.";
+        }
+        cout << "Syndrome                 : " << syndrome << "\n";
+        cout << "Result                   : " << status << "\n";
+
+        string corrected, data;
+        for (int pos = 1; pos <= n; pos++) {
+            corrected += char('0' + code[pos]);
+            if (!isPowerOfTwo(pos)) data += char('0' + code[pos]);
+        }
+        char ch = (char)stoi(data, nullptr, 2);
+        cout << "Corrected codeword       : " << corrected << "\n";
+        cout << "Extracted data bits      : " << data << "  (" << data.size() << "-bit ASCII)\n";
+        cout << "Decoded character        : '" << ch << "'" << endl;
+        message += ch;
+
+        sendLine(s, "ACK: syndrome=" + to_string(syndrome) + ", char='" + string(1, ch) + "'");
+    }
+    cout << "\nComplete message received : " << message << endl;
+    closesocket(s);
+    closesocket(server);
+    WSACleanup();
+    cout << "Receiver closed." << endl;
+    return 0;
+}
+
+
+================================================================================
+FILE: Hamming_Code\HammingSender.cpp
+================================================================================
+/*
+ * Experiment 4 : Hamming Code Error Detection and Correction - SENDER
+ * Start AFTER HammingReceiver.
+ *
+ * Compile : g++ HammingSender.cpp -o HammingSender -lws2_32
+ * Run     : HammingSender               (asks for receiver IP)
+ *           HammingSender 192.168.1.5
+ */
+#include <iostream>
+#include <string>
+#include <vector>
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#pragma comment(lib, "ws2_32.lib")
+using namespace std;
+
+const int PORT = 5001;
+
+bool sendLine(SOCKET s, const string& line) {
+    string t = line + "\n";
+    return send(s, t.c_str(), (int)t.size(), 0) > 0;
+}
+
+bool recvLine(SOCKET s, string& line) {
+    line.clear();
+    char c;
+    while (recv(s, &c, 1, 0) > 0) {
+        if (c == '\n') return true;
+        if (c != '\r') line += c;
+    }
+    return !line.empty();
+}
+
+bool isPowerOfTwo(int x) { return (x & (x - 1)) == 0; }
+
+string encode(const string& data) {
+    int m = (int)data.size(), r = 0;
+    while ((1 << r) < m + r + 1) r++;
+    int n = m + r;
+    vector<int> code(n + 1, 0);
+
+    int d = 0;
+    for (int pos = 1; pos <= n; pos++)
+        if (!isPowerOfTwo(pos)) code[pos] = data[d++] - '0';
+
+    cout << "Number of parity bits r  : " << r << "   (2^r >= m + r + 1)\n";
+    for (int p = 1; p <= n; p <<= 1) {
+        int parity = 0;
+        string covered;
+        for (int pos = 1; pos <= n; pos++)
+            if ((pos & p) && pos != p) { parity ^= code[pos]; covered += to_string(pos) + " "; }
+        covered.pop_back();
+        code[p] = parity;
+        cout << "P" << p << " = XOR of positions " << covered << " = " << parity << "\n";
+    }
+    string out;
+    for (int pos = 1; pos <= n; pos++) out += char('0' + code[pos]);
+    return out;
+}
+
+string toBinary(int c, int bits) {
+    string b;
+    for (int i = bits - 1; i >= 0; i--) b += ((c >> i) & 1) ? '1' : '0';
+    return b;
+}
+
+int readInt(const string& prompt) {
+    cout << prompt;
+    string t;
+    getline(cin, t);
+    try { return stoi(t); } catch (...) { return 0; }
+}
+
+int main(int argc, char** argv) {
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+
+    string ip = (argc > 1) ? argv[1] : "";
+    if (ip.empty()) {
+        cout << "Enter receiver IP (press Enter for 127.0.0.1): ";
+        getline(cin, ip);
+        if (ip.empty()) ip = "127.0.0.1";
+    }
+
+    SOCKET s = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(PORT);
+    inet_pton(AF_INET, ip.c_str(), &addr.sin_addr);
+    if (connect(s, (sockaddr*)&addr, sizeof(addr)) != 0) {
+        cout << "connect() to " << ip << ":" << PORT << " failed." << endl;
+        return 1;
+    }
+    cout << "Connected to receiver " << ip << ":" << PORT << endl;
+
+    int bits = 0;
+    while (bits != 7 && bits != 8) bits = readInt("Use 7-bit or 8-bit ASCII? (7/8): ");
+
+    while (true) {
+        cout << "\nEnter a single character to send (or 'exit'): ";
+        string input;
+        if (!getline(cin, input)) break;
+        if (!input.empty() && input.back() == '\r') input.pop_back();
+        if (input == "exit" || input == "EXIT") break;
+        if (input.size() != 1) { cout << "Please enter exactly ONE character.\n"; continue; }
+        int c = (unsigned char)input[0];
+        if (c >= (1 << bits)) { cout << "Character does not fit in " << bits << " bits.\n"; continue; }
+
+        string data = toBinary(c, bits);
+        cout << "Character '" << input[0] << "'  ASCII = " << c << "  Binary (" << bits << " bit) = " << data << "\n";
+        string code = encode(data);
+        cout << "Hamming codeword         : " << code << "  (" << code.size() << " bits)\n";
+
+        int pos = readInt("Enter bit position (1-" + to_string(code.size()) + ") to introduce an error, 0 for no error: ");
+        if (pos >= 1 && pos <= (int)code.size()) {
+            code[pos - 1] = (code[pos - 1] == '0') ? '1' : '0';
+            cout << "Bit " << pos << " flipped. Transmitted codeword: " << code << "\n";
+        } else {
+            cout << "No error introduced. Transmitted codeword: " << code << "\n";
+        }
+        sendLine(s, code);
+        string reply;
+        recvLine(s, reply);
+        cout << "Receiver replied -> " << reply << endl;
+    }
+    sendLine(s, "EXIT");
+    closesocket(s);
+    WSACleanup();
+    cout << "Sender closed." << endl;
+    return 0;
+}
+
+
+================================================================================
+FILE: Line_Encoding\LineEncoding.cpp
+================================================================================
+/*
+ * Experiment 1 : Line Coding Techniques
+ *   (a) Unipolar NRZ, Polar NRZ (NRZ-L), NRZ Inverted (NRZ-I), Bipolar (AMI)
+ *   (b) Manchester and Differential Manchester
+ *
+ * Compile :  g++ LineEncoding.cpp -o LineEncoding
+ * Run     :  LineEncoding
+ *
+ * Conventions used (write these in your journal):
+ *   Unipolar NRZ  : 1 -> +V , 0 -> 0
+ *   Polar NRZ-L   : 1 -> +V , 0 -> -V
+ *   NRZ-I         : 1 -> invert the level, 0 -> no change (line assumed LOW (-V) before first bit)
+ *   Bipolar AMI   : 0 -> 0 , 1 -> alternately +V and -V (first 1 is +V)
+ *   Manchester    : IEEE 802.3  -> 1 = low-to-high (-V/+V) , 0 = high-to-low (+V/-V)
+ *   Diff. Manch.  : always a transition in the middle of the bit;
+ *                   0 -> transition at START of bit, 1 -> no transition at start
+ *                   (line assumed HIGH (+V) before the first bit)
+ */
+#include <iostream>
+#include <string>
+#include <vector>
+#include <algorithm>
+#include <cctype>
+using namespace std;
+
+// Every bit is split into 2 half-bit cells. Level values: +1 = +V, 0 = 0V, -1 = -V
+
+vector<int> unipolarNRZ(const string& b) {
+    vector<int> s;
+    for (char c : b) { int v = (c == '1') ? 1 : 0; s.push_back(v); s.push_back(v); }
+    return s;
+}
+
+vector<int> polarNRZ(const string& b) {
+    vector<int> s;
+    for (char c : b) { int v = (c == '1') ? 1 : -1; s.push_back(v); s.push_back(v); }
+    return s;
+}
+
+vector<int> nrzi(const string& b) {
+    vector<int> s;
+    int level = -1;                              // assumed initial level
+    for (char c : b) {
+        if (c == '1') level = -level;            // invert on 1
+        s.push_back(level); s.push_back(level);
+    }
+    return s;
+}
+
+vector<int> bipolarAMI(const string& b) {
+    vector<int> s;
+    int lastOne = -1;                            // so that the first 1 becomes +V
+    for (char c : b) {
+        int v = 0;
+        if (c == '1') { lastOne = -lastOne; v = lastOne; }
+        s.push_back(v); s.push_back(v);
+    }
+    return s;
+}
+
+vector<int> manchester(const string& b) {
+    vector<int> s;
+    for (char c : b) {
+        if (c == '1') { s.push_back(-1); s.push_back(1); }   // low -> high
+        else          { s.push_back(1);  s.push_back(-1); }  // high -> low
+    }
+    return s;
+}
+
+vector<int> differentialManchester(const string& b) {
+    vector<int> s;
+    int prev = 1;                                // assumed level before first bit
+    for (char c : b) {
+        int first = (c == '0') ? -prev : prev;   // 0 -> transition at start
+        int second = -first;                     // always mid-bit transition
+        s.push_back(first); s.push_back(second);
+        prev = second;
+    }
+    return s;
+}
+
+string lvl(int v) { return v == 1 ? "+V" : (v == 0 ? " 0" : "-V"); }
+int row(int v)    { return v == 1 ? 0 : (v == 0 ? 1 : 2); }   // row 0 = +V, 1 = 0, 2 = -V
+
+/* Prints the level table and an ASCII waveform for one scheme */
+void show(const string& name, const vector<int>& s, const string& bits, bool twoLevelsPerBit) {
+    cout << "\n==== " << name << " ====\n";
+
+    cout << "Levels : ";
+    for (size_t i = 0; i < bits.size(); i++) {
+        if (twoLevelsPerBit) {
+            string second = lvl(s[2 * i + 1]);
+            if (second[0] == ' ') second = second.substr(1);
+            cout << lvl(s[2 * i]) << "/" << second << "  ";
+        } else {
+            cout << lvl(s[2 * i]) << "  ";
+        }
+    }
+    cout << "\n";
+
+    string bitRow = "       ";
+    for (char c : bits) { bitRow += "    "; bitRow += c; bitRow += "   "; }
+    cout << bitRow << "\n";
+
+    string rows[3] = {"  +V  |", "   0  |", "  -V  |"};
+    for (size_t i = 0; i < s.size(); i++) {
+        for (int r = 0; r < 3; r++) {
+            char c = ' ';
+            if (i % 2 == 0) c = ':';                         // bit boundary marker
+            if (i > 0 && s[i] != s[i - 1]) {
+                int a = row(s[i - 1]), b = row(s[i]);
+                int lo = min(a, b) + 1, hi = max(a, b);
+                if (r >= lo && r <= hi) c = '|';
+            }
+            rows[r] += c;
+        }
+        for (int r = 0; r < 3; r++) rows[r] += (r == row(s[i])) ? "___" : "   ";
+    }
+    for (int r = 0; r < 3; r++) cout << rows[r] << "\n";
+}
+
+int main() {
+    cout << "===== LINE ENCODING TECHNIQUES =====\n";
+    string bits;
+    while (true) {
+        cout << "\nEnter binary data (e.g. 10110010) or 'exit' : ";
+        if (!getline(cin, bits)) break;
+        bits.erase(remove_if(bits.begin(), bits.end(), ::isspace), bits.end());
+        if (bits == "exit" || bits == "EXIT") break;
+        if (bits.empty() || bits.find_first_not_of("01") != string::npos) {
+            cout << "Invalid input! Use only 0 and 1.\n";
+            continue;
+        }
+        cout << "\nInput data : " << bits << "\n";
+        cout << "(':' marks the start of each bit, '|' is a transition)\n";
+
+        show("1. UNIPOLAR NRZ   (1=+V, 0=0)", unipolarNRZ(bits), bits, false);
+        show("2. POLAR NRZ-L    (1=+V, 0=-V)", polarNRZ(bits), bits, false);
+        show("3. NRZ-INVERTED   (1=invert, 0=no change)", nrzi(bits), bits, false);
+        show("4. BIPOLAR AMI    (0=0, 1=alternate +V/-V)", bipolarAMI(bits), bits, false);
+        show("5. MANCHESTER     (1=low->high, 0=high->low)", manchester(bits), bits, true);
+        show("6. DIFFERENTIAL MANCHESTER (0=transition at start, 1=none)",
+             differentialManchester(bits), bits, true);
+    }
+    cout << "Program ended.\n";
+    return 0;
+}
+
+
+================================================================================
+FILE: One_Bit_ARQ_Stop_And_Wait\StopWaitReceiver.cpp
+================================================================================
+/*
+ * Experiment 6 : One-Bit Sliding Window Protocol (Stop-and-Wait ARQ) - RECEIVER
+ * UDP port 5003. Start this FIRST, then run StopWaitSender.
+ *
+ * Compile : g++ StopWaitReceiver.cpp -o StopWaitReceiver -lws2_32
+ * Run     : StopWaitReceiver
+ */
+#include <iostream>
+#include <set>
+#include <sstream>
+#include <string>
+#include <winsock2.h>
+#pragma comment(lib, "ws2_32.lib")
+using namespace std;
+
+const int PORT = 5003;
+
+set<int> readList(const string& prompt) {
+    cout << prompt;
+    string line;
+    getline(cin, line);
+    for (char& c : line) if (c == ',') c = ' ';
+    istringstream in(line);
+    set<int> st;
+    int x;
+    while (in >> x) st.insert(x);
+    return st;
+}
+
+int main() {
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+
+    set<int> loseFrames = readList("Frame numbers to simulate as LOST (e.g. 2 5, Enter = none): ");
+    set<int> loseAcks = readList("Frame numbers whose ACK should be LOST (e.g. 3, Enter = none): ");
+
+    SOCKET sock = socket(AF_INET, SOCK_DGRAM, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = INADDR_ANY;
+    addr.sin_port = htons(PORT);
+    if (bind(sock, (sockaddr*)&addr, sizeof(addr)) != 0) {
+        cout << "bind() failed on UDP port " << PORT << endl;
+        return 1;
+    }
+    cout << "\nStop-and-Wait receiver listening on UDP port " << PORT << " ..." << endl;
+
+    int expectedSeq = 0;
+    char buf[1024];
+    while (true) {
+        sockaddr_in from{};
+        int fromLen = sizeof(from);
+        int n = recvfrom(sock, buf, sizeof(buf) - 1, 0, (sockaddr*)&from, &fromLen);
+        if (n <= 0) continue;
+        buf[n] = '\0';
+        string msg(buf);
+
+        if (msg == "END") {
+            cout << "\nSender finished. All frames received." << endl;
+            break;
+        }
+
+        istringstream in(msg);
+        string tag, data;
+        int frameNo, seq;
+        in >> tag >> frameNo >> seq >> data;
+
+        if (loseFrames.erase(frameNo)) {
+            cout << "[X] Frame " << frameNo << " (seq " << seq << ") LOST in channel (simulated)" << endl;
+            continue;
+        }
+
+        if (seq == expectedSeq) {
+            cout << "[R] Frame " << frameNo << " (seq " << seq << ") received. Data = \"" << data << "\" -> delivered" << endl;
+            expectedSeq = 1 - expectedSeq;
+        } else {
+            cout << "[D] Frame " << frameNo << " (seq " << seq << ") is a DUPLICATE -> discarded, ACK sent again" << endl;
+        }
+
+        if (loseAcks.erase(frameNo)) {
+            cout << "[X] ACK " << expectedSeq << " for frame " << frameNo << " LOST in channel (simulated)" << endl;
+            continue;
+        }
+        string ack = "ACK " + to_string(expectedSeq);
+        sendto(sock, ack.c_str(), (int)ack.size(), 0, (sockaddr*)&from, sizeof(from));
+        cout << "[A] Sent " << ack << endl;
+    }
+
+    closesocket(sock);
+    WSACleanup();
+    return 0;
+}
+
+
+================================================================================
+FILE: One_Bit_ARQ_Stop_And_Wait\StopWaitSender.cpp
+================================================================================
+/*
+ * Experiment 6 : One-Bit Sliding Window Protocol (Stop-and-Wait ARQ) - SENDER
+ * Start AFTER StopWaitReceiver.
+ *
+ * Compile : g++ StopWaitSender.cpp -o StopWaitSender -lws2_32
+ * Run     : StopWaitSender               (asks for receiver IP)
+ *           StopWaitSender 192.168.1.5
+ */
+#include <chrono>
+#include <iostream>
+#include <string>
+#include <thread>
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#pragma comment(lib, "ws2_32.lib")
+using namespace std;
+
+const int PORT = 5003;
+const int TIMEOUT_MS = 2000;
+
+int main(int argc, char** argv) {
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+
+    string ip = (argc > 1) ? argv[1] : "";
+    if (ip.empty()) {
+        cout << "Enter receiver IP (press Enter for 127.0.0.1): ";
+        getline(cin, ip);
+        if (ip.empty()) ip = "127.0.0.1";
+    }
+
+    cout << "Enter number of frames to send: ";
+    int total = 0;
+    cin >> total;
+
+    SOCKET sock = socket(AF_INET, SOCK_DGRAM, 0);
+    DWORD tv = TIMEOUT_MS;
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv, sizeof(tv));
+
+    sockaddr_in to{};
+    to.sin_family = AF_INET;
+    to.sin_port = htons(PORT);
+    inet_pton(AF_INET, ip.c_str(), &to.sin_addr);
+
+    int seq = 0;
+    char buf[1024];
+    for (int frame = 0; frame < total; frame++) {
+        string pkt = "FRAME " + to_string(frame) + " " + to_string(seq) + " Frame-Data-" + to_string(frame);
+        bool acked = false;
+        int attempt = 0;
+        while (!acked) {
+            attempt++;
+            sendto(sock, pkt.c_str(), (int)pkt.size(), 0, (sockaddr*)&to, sizeof(to));
+            cout << (attempt == 1 ? "[S] Sent " : "[S] RE-sent ") << "frame " << frame
+                 << " (seq " << seq << ") -> timer started" << endl;
+
+            sockaddr_in from{};
+            int fromLen = sizeof(from);
+            int n = recvfrom(sock, buf, sizeof(buf) - 1, 0, (sockaddr*)&from, &fromLen);
+            if (n > 0) {
+                buf[n] = '\0';
+                string ack(buf);
+                int ackNo = stoi(ack.substr(4));
+                if (ackNo == 1 - seq) {
+                    cout << "[A] Received " << ack << " -> frame " << frame << " acknowledged\n" << endl;
+                    acked = true;
+                } else {
+                    cout << "[A] Received " << ack << " (unexpected) - ignored" << endl;
+                }
+            } else {
+                cout << "[T] TIMEOUT for frame " << frame << " - no ACK in " << TIMEOUT_MS << " ms" << endl;
+            }
+        }
+        seq = 1 - seq;
+        this_thread::sleep_for(chrono::milliseconds(500));
+    }
+
+    string endMsg = "END";
+    sendto(sock, endMsg.c_str(), (int)endMsg.size(), 0, (sockaddr*)&to, sizeof(to));
+    cout << "All " << total << " frames sent successfully." << endl;
+    closesocket(sock);
+    WSACleanup();
+    return 0;
+}
+
+
+================================================================================
+FILE: Packet_Format_Analyzer_Program\PacketAnalyzer.cpp
+================================================================================
+/*
+ * Experiment 18 : Program to analyze packet formats captured through Wireshark
+ *                 1. Ethernet  2. IP  3. TCP  4. UDP
+ *
+ * The program reads a capture file saved from Wireshark in  .pcap  format
+ * (File -> Save As -> "Wireshark/tcpdump/... - pcap") and decodes every header field.
+ *
+ * Compile : g++ PacketAnalyzer.cpp -o PacketAnalyzer
+ * Run     : PacketAnalyzer capture.pcap          (decodes first 20 packets)
+ *           PacketAnalyzer capture.pcap 50       (decodes first 50 packets)
+ */
+#define _CRT_SECURE_NO_WARNINGS
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <string>
+#include <vector>
+#include <fstream>
+#include <stdexcept>
+using namespace std;
+
+typedef unsigned char byte_t;
+
+int nEth = 0, nArp = 0, nIpv4 = 0, nIpv6 = 0, nTcp = 0, nUdp = 0, nIcmp = 0, nOther = 0;
+vector<byte_t> pkt;                        // current packet bytes
+
+void need(size_t end) { if (end > pkt.size()) throw out_of_range("truncated"); }
+unsigned u8(size_t i)  { need(i + 1); return pkt[i]; }
+unsigned u16(size_t i) { need(i + 2); return (pkt[i] << 8) | pkt[i + 1]; }
+unsigned long u32(size_t i) { return ((unsigned long) u16(i) << 16) | u16(i + 2); }
+
+string mac(size_t i) {
+    need(i + 6);
+    char b[32];
+    snprintf(b, sizeof(b), "%02x:%02x:%02x:%02x:%02x:%02x", pkt[i], pkt[i+1], pkt[i+2], pkt[i+3], pkt[i+4], pkt[i+5]);
+    return b;
+}
+string ip4(size_t i) {
+    need(i + 4);
+    char b[32];
+    snprintf(b, sizeof(b), "%u.%u.%u.%u", pkt[i], pkt[i+1], pkt[i+2], pkt[i+3]);
+    return b;
+}
+string ip6(size_t i) {
+    string s;
+    char b[8];
+    for (int k = 0; k < 16; k += 2) { snprintf(b, sizeof(b), "%x", u16(i + k)); if (k) s += ':'; s += b; }
+    return s;
+}
+
+const char* etherTypeName(unsigned t) {
+    switch (t) {
+        case 0x0800: return "IPv4";
+        case 0x0806: return "ARP";
+        case 0x86DD: return "IPv6";
+        case 0x8100: return "802.1Q VLAN";
+        default: return "Other";
+    }
+}
+const char* protoName(unsigned p) {
+    switch (p) {
+        case 1: return "ICMP";   case 2: return "IGMP";  case 6: return "TCP";
+        case 17: return "UDP";   case 58: return "ICMPv6"; case 89: return "OSPF";
+        default: return "Other";
+    }
+}
+string port(unsigned p) {
+    const char* n = NULL;
+    switch (p) {
+        case 20: case 21: n = "FTP"; break;   case 22: n = "SSH"; break;
+        case 23: n = "Telnet"; break;          case 25: n = "SMTP"; break;
+        case 53: n = "DNS"; break;             case 67: case 68: n = "DHCP"; break;
+        case 80: n = "HTTP"; break;            case 123: n = "NTP"; break;
+        case 137: case 138: case 139: n = "NetBIOS"; break;
+        case 443: n = "HTTPS"; break;          case 520: n = "RIP"; break;
+        case 1900: n = "SSDP"; break;          case 5353: n = "mDNS"; break;
+    }
+    return n ? to_string(p) + " (" + n + ")" : to_string(p);
+}
+
+void transport(size_t o, unsigned proto, size_t end) {
+    if (proto == 6) {
+        nTcp++;
+        unsigned hl = (u8(o + 12) >> 4) * 4;
+        unsigned f = u8(o + 13);
+        const char* names[] = {"FIN", "SYN", "RST", "PSH", "ACK", "URG", "ECE", "CWR"};
+        string fl;
+        for (int i = 7; i >= 0; i--) if (f & (1 << i)) { fl += names[i]; fl += ' '; }
+        printf("  ---- TCP HEADER (%u bytes) ----\n", hl);
+        printf("  Source port     : %s\n", port(u16(o)).c_str());
+        printf("  Dest port       : %s\n", port(u16(o + 2)).c_str());
+        printf("  Sequence number : %lu\n", u32(o + 4));
+        printf("  Ack number      : %lu\n", u32(o + 8));
+        printf("  Header length   : %u bytes\n", hl);
+        printf("  Flags           : 0x%02x [ %s]\n", f, fl.c_str());
+        printf("  Window size     : %u\n", u16(o + 14));
+        printf("  Checksum        : 0x%04x\n", u16(o + 16));
+        printf("  Urgent pointer  : %u\n", u16(o + 18));
+        printf("  Payload (data)  : %ld bytes\n", (long) end - (long) (o + hl) > 0 ? (long) end - (long) (o + hl) : 0L);
+    } else if (proto == 17) {
+        nUdp++;
+        printf("  ---- UDP HEADER (8 bytes) ----\n");
+        printf("  Source port     : %s\n", port(u16(o)).c_str());
+        printf("  Dest port       : %s\n", port(u16(o + 2)).c_str());
+        printf("  Length          : %u bytes (header + data)\n", u16(o + 4));
+        printf("  Checksum        : 0x%04x\n", u16(o + 6));
+        printf("  Payload (data)  : %d bytes\n", (int) u16(o + 4) - 8);
+    } else if (proto == 1 || proto == 58) {
+        nIcmp++;
+        unsigned t = u8(o);
+        printf("  ---- ICMP ----  Type %u, Code %u%s\n", t, u8(o + 1),
+               t == 8 ? " (Echo request)" : t == 0 ? " (Echo reply)" : "");
+    } else {
+        nOther++;
+    }
+}
+
+void ipv4(size_t o) {
+    nIpv4++;
+    unsigned ver = u8(o) >> 4, ihl = (u8(o) & 0x0F) * 4;
+    unsigned flags = u16(o + 6), proto = u8(o + 9), total = u16(o + 2);
+    printf("  ---- IPv4 HEADER (%u bytes) ----\n", ihl);
+    printf("  Version         : %u\n", ver);
+    printf("  Header length   : %u bytes (IHL=%u)\n", ihl, ihl / 4);
+    printf("  DSCP / ECN      : %u / %u\n", u8(o + 1) >> 2, u8(o + 1) & 3);
+    printf("  Total length    : %u bytes\n", total);
+    printf("  Identification  : 0x%04x (%u)\n", u16(o + 4), u16(o + 4));
+    printf("  Flags           : DF=%u MF=%u\n", (flags >> 14) & 1, (flags >> 13) & 1);
+    printf("  Fragment offset : %u\n", flags & 0x1FFF);
+    printf("  TTL             : %u\n", u8(o + 8));
+    printf("  Protocol        : %u (%s)\n", proto, protoName(proto));
+    printf("  Header checksum : 0x%04x\n", u16(o + 10));
+    printf("  Source IP       : %s\n", ip4(o + 12).c_str());
+    printf("  Destination IP  : %s\n", ip4(o + 16).c_str());
+    size_t end = o + total < pkt.size() ? o + total : pkt.size();
+    transport(o + ihl, proto, end);
+}
+
+void ipv6(size_t o) {
+    nIpv6++;
+    unsigned long first = u32(o);
+    unsigned next = u8(o + 6), plen = u16(o + 4);
+    printf("  ---- IPv6 HEADER (40 bytes) ----\n");
+    printf("  Version         : %lu\n", first >> 28);
+    printf("  Traffic class   : %lu\n", (first >> 20) & 0xFF);
+    printf("  Flow label      : %lu\n", first & 0xFFFFF);
+    printf("  Payload length  : %u\n", plen);
+    printf("  Next header     : %u (%s)\n", next, protoName(next));
+    printf("  Hop limit       : %u\n", u8(o + 7));
+    printf("  Source IP       : %s\n", ip6(o + 8).c_str());
+    printf("  Destination IP  : %s\n", ip6(o + 24).c_str());
+    size_t end = o + 40 + plen < pkt.size() ? o + 40 + plen : pkt.size();
+    transport(o + 40, next, end);
+}
+
+void arp(size_t o) {
+    nArp++;
+    unsigned op = u16(o + 6);
+    printf("  ---- ARP ----\n");
+    printf("  Opcode          : %u%s\n", op, op == 1 ? " (Request)" : op == 2 ? " (Reply)" : "");
+    printf("  Sender MAC / IP : %s / %s\n", mac(o + 8).c_str(), ip4(o + 14).c_str());
+    printf("  Target MAC / IP : %s / %s\n", mac(o + 18).c_str(), ip4(o + 24).c_str());
+}
+
+void network(size_t off, unsigned type) {
+    if (type == 0x0800) ipv4(off);
+    else if (type == 0x86DD) ipv6(off);
+    else if (type == 0x0806) arp(off);
+    else { nOther++; printf("  (payload not decoded)\n"); }
+}
+
+void ethernet() {
+    nEth++;
+    printf("  ---- ETHERNET II HEADER (14 bytes) ----\n");
+    printf("  Destination MAC : %s\n", mac(0).c_str());
+    printf("  Source MAC      : %s\n", mac(6).c_str());
+    unsigned type = u16(12);
+    size_t off = 14;
+    if (type == 0x8100) {
+        printf("  802.1Q VLAN tag : VLAN ID %u\n", u16(14) & 0x0FFF);
+        type = u16(16);
+        off = 18;
+    }
+    printf("  EtherType       : 0x%04x (%s)\n", type, etherTypeName(type));
+    network(off, type);
+}
+
+/* read 32-bit / 16-bit value from the pcap headers in the file's byte order */
+unsigned long rd32(const byte_t* p, bool little) {
+    return little ? (p[0] | (p[1] << 8) | (p[2] << 16) | ((unsigned long) p[3] << 24))
+                  : (((unsigned long) p[0] << 24) | (p[1] << 16) | (p[2] << 8) | p[3]);
+}
+unsigned rd16(const byte_t* p, bool little) { return little ? (p[0] | (p[1] << 8)) : ((p[0] << 8) | p[1]); }
+
+int main(int argc, char** argv) {
+    if (argc < 2) { printf("Usage: PacketAnalyzer <capture.pcap> [maxPackets]\n"); return 0; }
+    int maxPk = argc > 2 ? atoi(argv[2]) : 20;
+    ifstream in(argv[1], ios::binary);
+    if (!in) { printf("Cannot open %s\n", argv[1]); return 1; }
+
+    byte_t gh[24];
+    if (!in.read((char*) gh, 24)) { printf("File too small.\n"); return 1; }
+    unsigned long magicBE = rd32(gh, false);
+    bool little;
+    if (magicBE == 0xa1b2c3d4UL || magicBE == 0xa1b23c4dUL) little = false;
+    else if (magicBE == 0xd4c3b2a1UL || magicBE == 0x4d3cb2a1UL) little = true;
+    else if (magicBE == 0x0a0d0d0aUL) {
+        printf("This file is in PCAPNG format.\n");
+        printf("In Wireshark use File -> Save As -> type 'Wireshark/tcpdump/... - pcap' and try again.\n");
+        return 1;
+    } else { printf("Not a pcap file.\n"); return 1; }
+    unsigned long linkType = rd32(gh + 20, little);
+    printf("PCAP file : %s\n", argv[1]);
+    printf("Version   : %u.%u   Link type : %lu%s\n", rd16(gh + 4, little), rd16(gh + 6, little), linkType,
+           linkType == 1 ? " (Ethernet)" : linkType == 0 ? " (Loopback/NULL)" : linkType == 101 ? " (Raw IP)" : "");
+
+    byte_t rh[16];
+    int count = 0, decoded = 0;
+    while (in.read((char*) rh, 16)) {
+        unsigned long sec = rd32(rh, little), frac = rd32(rh + 4, little);
+        unsigned long incl = rd32(rh + 8, little), orig = rd32(rh + 12, little);
+        pkt.assign(incl, 0);
+        if (incl > 0 && !in.read((char*) &pkt[0], incl)) break;
+        count++;
+        if (decoded >= maxPk) continue;
+        decoded++;
+        time_t t = (time_t) sec;
+        char ts[64];
+        strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", localtime(&t));
+        printf("\n==================== PACKET %d ====================\n", count);
+        printf("  Timestamp : %s (+%lu)   Captured %lu / on wire %lu bytes\n", ts, frac, incl, orig);
+        try {
+            if (linkType == 1) ethernet();
+            else if (linkType == 0) {                       // Npcap loopback: 4-byte family
+                unsigned long fam = rd32(&pkt.at(0), true);
+                printf("  Loopback header : family %lu\n", fam);
+                network(4, fam == 2 ? 0x0800 : 0x86DD);
+            } else if (linkType == 101 || linkType == 12) {
+                network(0, (u8(0) >> 4) == 4 ? 0x0800 : 0x86DD);
+            } else printf("  Link type %lu not supported.\n", linkType);
+        } catch (exception&) {
+            printf("  (packet truncated - remaining fields not available)\n");
+        }
+    }
+    printf("\n==================== SUMMARY ====================\n");
+    printf("Total packets in file : %d   (decoded: %d)\n", count, decoded);
+    printf("Ethernet frames : %d   ARP : %d\n", nEth, nArp);
+    printf("IPv4 : %d   IPv6 : %d\n", nIpv4, nIpv6);
+    printf("TCP  : %d   UDP : %d   ICMP : %d   Other : %d\n", nTcp, nUdp, nIcmp, nOther);
+    return 0;
+}
+
+
+================================================================================
+FILE: Selective_Repeat\SelectiveRepeatReceiver.cpp
+================================================================================
+/*
+ * Experiment 8 : Selective Repeat Sliding Window Protocol - RECEIVER
+ * UDP port 5005. Start this FIRST.
+ *
+ * Compile : g++ SelectiveRepeatReceiver.cpp -o SelectiveRepeatReceiver -lws2_32
+ * Run     : SelectiveRepeatReceiver
+ */
+#include <iostream>
+#include <map>
+#include <set>
+#include <sstream>
+#include <string>
+#include <winsock2.h>
+#pragma comment(lib, "ws2_32.lib")
+using namespace std;
+
+const int PORT = 5005;
+
+void sendAck(SOCKET sock, const sockaddr_in& to, int f) {
+    string ack = "ACK " + to_string(f);
+    sendto(sock, ack.c_str(), (int)ack.size(), 0, (sockaddr*)&to, sizeof(to));
+    cout << "    Sent ACK " << f << endl;
+}
+
+int main() {
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+
+    cout << "Frame numbers to simulate as LOST (e.g. 2 5, Enter = none): ";
+    string line;
+    getline(cin, line);
+    for (char& c : line) if (c == ',') c = ' ';
+    istringstream lin(line);
+    set<int> lose;
+    int x;
+    while (lin >> x) lose.insert(x);
+
+    SOCKET sock = socket(AF_INET, SOCK_DGRAM, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = INADDR_ANY;
+    addr.sin_port = htons(PORT);
+    if (bind(sock, (sockaddr*)&addr, sizeof(addr)) != 0) {
+        cout << "bind() failed on UDP port " << PORT << endl;
+        return 1;
+    }
+    cout << "\nSelective Repeat receiver listening on UDP port " << PORT << " ..." << endl;
+
+    int N = 4, rb = 0;
+    map<int, string> buffer;
+    char buf[1024];
+
+    while (true) {
+        sockaddr_in from{};
+        int fromLen = sizeof(from);
+        int n = recvfrom(sock, buf, sizeof(buf) - 1, 0, (sockaddr*)&from, &fromLen);
+        if (n <= 0) continue;
+        buf[n] = '\0';
+        string msg(buf);
+
+        if (msg == "END") {
+            cout << "\nSender finished. Frames delivered: " << rb << endl;
+            break;
+        }
+
+        istringstream in(msg);
+        string tag, data;
+        in >> tag;
+        if (tag == "START") {
+            in >> N;
+            cout << "Sender window size = " << N << " (receiver window also " << N << ")" << endl;
+            continue;
+        }
+        int f;
+        in >> f >> data;
+
+        if (lose.erase(f)) {
+            cout << "[X] Frame " << f << " LOST in channel (simulated)" << endl;
+            continue;
+        }
+        if (f >= rb && f < rb + N) {
+            if (!buffer.count(f)) {
+                buffer[f] = data;
+                cout << "[R] Frame " << f << " received" << (f == rb ? "" : " OUT OF ORDER -> buffered") << endl;
+            }
+            sendAck(sock, from, f);
+            while (buffer.count(rb)) {
+                buffer.erase(rb);
+                cout << "    Delivered frame " << rb << " to upper layer" << endl;
+                rb++;
+            }
+            cout << "    Receiver window = [" << rb << " .. " << rb + N - 1 << "]  buffered=[";
+            bool first = true;
+            for (auto& kv : buffer) { cout << (first ? "" : ", ") << kv.first; first = false; }
+            cout << "]" << endl;
+        } else if (f < rb) {
+            cout << "[D] Frame " << f << " is a duplicate -> ACK again" << endl;
+            sendAck(sock, from, f);
+        }
+    }
+
+    closesocket(sock);
+    WSACleanup();
+    return 0;
+}
+
+
+================================================================================
+FILE: Selective_Repeat\SelectiveRepeatSender.cpp
+================================================================================
+/*
+ * Experiment 8 : Selective Repeat Sliding Window Protocol - SENDER
+ * Start AFTER SelectiveRepeatReceiver.
+ *
+ * Compile : g++ SelectiveRepeatSender.cpp -o SelectiveRepeatSender -lws2_32
+ * Run     : SelectiveRepeatSender               (asks for receiver IP)
+ *           SelectiveRepeatSender 192.168.1.5
+ */
+#include <algorithm>
+#include <chrono>
+#include <iostream>
+#include <string>
+#include <thread>
+#include <vector>
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#pragma comment(lib, "ws2_32.lib")
+using namespace std;
+
+const int PORT = 5005;
+const int TIMEOUT_MS = 2000;
+
+long long nowMs() {
+    return chrono::duration_cast<chrono::milliseconds>(chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+int main(int argc, char** argv) {
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+
+    string ip = (argc > 1) ? argv[1] : "";
+    if (ip.empty()) {
+        cout << "Enter receiver IP (press Enter for 127.0.0.1): ";
+        getline(cin, ip);
+        if (ip.empty()) ip = "127.0.0.1";
+    }
+
+    int total, N;
+    cout << "Enter total number of frames: ";
+    cin >> total;
+    cout << "Enter window size N (e.g. 4): ";
+    cin >> N;
+
+    SOCKET sock = socket(AF_INET, SOCK_DGRAM, 0);
+    DWORD tv = 100;
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv, sizeof(tv));
+
+    sockaddr_in to{};
+    to.sin_family = AF_INET;
+    to.sin_port = htons(PORT);
+    inet_pton(AF_INET, ip.c_str(), &to.sin_addr);
+
+    vector<bool> acked(total, false);
+    vector<long long> sentAt(total, 0);
+
+    string startMsg = "START " + to_string(N);
+    sendto(sock, startMsg.c_str(), (int)startMsg.size(), 0, (sockaddr*)&to, sizeof(to));
+    this_thread::sleep_for(chrono::milliseconds(200));
+
+    int base = 0, next = 0;
+    char buf[1024];
+    while (base < total) {
+        while (next < base + N && next < total) {
+            string pkt = "FRAME " + to_string(next) + " Data-" + to_string(next);
+            sendto(sock, pkt.c_str(), (int)pkt.size(), 0, (sockaddr*)&to, sizeof(to));
+            sentAt[next] = nowMs();
+            cout << "[S] Sent frame " << next << "  (timer " << next << " started)" << endl;
+            next++;
+            this_thread::sleep_for(chrono::milliseconds(300));
+        }
+
+        sockaddr_in from{};
+        int fromLen = sizeof(from);
+        int n = recvfrom(sock, buf, sizeof(buf) - 1, 0, (sockaddr*)&from, &fromLen);
+        if (n > 0) {
+            buf[n] = '\0';
+            int ack = stoi(string(buf).substr(4));
+            if (ack >= 0 && ack < total && !acked[ack]) {
+                acked[ack] = true;
+                cout << "[A] Received ACK " << ack << endl;
+            }
+            int oldBase = base;
+            while (base < total && acked[base]) base++;
+            if (base != oldBase && base < total)
+                cout << "    Window slides -> [" << base << " .. " << min(base + N, total) - 1 << "]" << endl;
+        }
+
+        long long now = nowMs();
+        for (int i = base; i < next; i++) {
+            if (!acked[i] && now - sentAt[i] > TIMEOUT_MS) {
+                cout << "[T] TIMEOUT for frame " << i << " -> resending ONLY frame " << i << endl;
+                string pkt = "FRAME " + to_string(i) + " Data-" + to_string(i);
+                sendto(sock, pkt.c_str(), (int)pkt.size(), 0, (sockaddr*)&to, sizeof(to));
+                sentAt[i] = nowMs();
+            }
+        }
+    }
+
+    string endMsg = "END";
+    sendto(sock, endMsg.c_str(), (int)endMsg.size(), 0, (sockaddr*)&to, sizeof(to));
+    cout << "\nAll " << total << " frames sent and acknowledged." << endl;
+    closesocket(sock);
+    WSACleanup();
+    return 0;
+}
+
+
+================================================================================
+FILE: Subnetting_Packet_Tracer\SubnetCalculator.cpp
+================================================================================
+/*
+ * Experiment 16 (helper program) : Subnetting calculator
+ * Use it to PLAN the IP addressing scheme before building it in Packet Tracer.
+ *
+ * Compile : g++ SubnetCalculator.cpp -o SubnetCalculator
+ * Run     : SubnetCalculator
+ *
+ * Example : network 192.168.10.0/24, 4 subnets  ->  four /26 subnets
+ */
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <iostream>
+#include <sstream>
+#include <stdexcept>
+using namespace std;
+
+typedef unsigned long long u64;
+
+u64 ipToNum(const string& ip) {
+    istringstream in(ip);
+    string part;
+    u64 v = 0;
+    int count = 0;
+    while (getline(in, part, '.')) {
+        if (part.empty() || part.find_first_not_of("0123456789") != string::npos) throw runtime_error("Bad IP");
+        int o = atoi(part.c_str());
+        if (o < 0 || o > 255) throw runtime_error("Bad octet");
+        v = (v << 8) | (u64) o;
+        count++;
+    }
+    if (count != 4) throw runtime_error("Bad IP");
+    return v;
+}
+
+string numToIp(u64 v) {
+    return to_string((v >> 24) & 255) + "." + to_string((v >> 16) & 255) + "." +
+           to_string((v >> 8) & 255) + "." + to_string(v & 255);
+}
+
+u64 maskOf(int prefix) {
+    return prefix == 0 ? 0 : (0xFFFFFFFFULL << (32 - prefix)) & 0xFFFFFFFFULL;
+}
+
+string ipClass(u64 ip) {
+    int first = (int) (ip >> 24);
+    if (first < 128) return "A";
+    if (first < 192) return "B";
+    if (first < 224) return "C";
+    if (first < 240) return "D (multicast)";
+    return "E (reserved)";
+}
+
+int main() {
+    cout << "===== SUBNET CALCULATOR =====\n";
+    while (true) {
+        try {
+            cout << "\nEnter network address with prefix (e.g. 192.168.10.0/24) or 'exit': ";
+            string in;
+            if (!getline(cin, in)) break;
+            if (!in.empty() && in.back() == '\r') in.pop_back();
+            if (in == "exit" || in == "EXIT") break;
+            size_t slash = in.find('/');
+            u64 ip = ipToNum(in.substr(0, slash));
+            int prefix = (slash == string::npos) ? 24 : atoi(in.substr(slash + 1).c_str());
+            if (prefix < 0 || prefix > 32) throw runtime_error("Bad prefix");
+            u64 net = ip & maskOf(prefix);
+            cout << "Class " << ipClass(ip) << " address, network = " << numToIp(net) << "/" << prefix
+                 << ", mask = " << numToIp(maskOf(prefix)) << "\n";
+
+            cout << "1. Divide by NUMBER OF SUBNETS required\n";
+            cout << "2. Divide by NUMBER OF HOSTS per subnet required\n";
+            cout << "Choice: ";
+            string t;
+            getline(cin, t);
+            int ch = atoi(t.c_str());
+            cout << (ch == 1 ? "Number of subnets: " : "Hosts per subnet: ");
+            getline(cin, t);
+            long long need = atoll(t.c_str());
+
+            int borrowed;
+            if (ch == 1) {
+                borrowed = 0;
+                while ((1LL << borrowed) < need) borrowed++;
+            } else {
+                int hostBits = 2;
+                while ((1LL << hostBits) - 2 < need) hostBits++;
+                borrowed = (32 - prefix) - hostBits;
+            }
+            int newPrefix = prefix + borrowed;
+            if (borrowed < 0 || newPrefix > 30) { cout << "Not possible with this network.\n"; continue; }
+
+            u64 subnets = 1ULL << borrowed;
+            u64 block = 1ULL << (32 - newPrefix);
+            cout << "\nBits borrowed      : " << borrowed << "\n";
+            cout << "New prefix / mask  : /" << newPrefix << "  =  " << numToIp(maskOf(newPrefix)) << "\n";
+            cout << "Total subnets      : " << subnets << "\n";
+            cout << "Hosts per subnet   : " << block - 2 << "  (2^" << 32 - newPrefix << " - 2)\n";
+            cout << "Block size         : " << block << "\n\n";
+            printf("%-4s %-18s %-16s %-16s %-16s\n", "No.", "Network", "First host", "Last host", "Broadcast");
+            u64 show = subnets < 64 ? subnets : 64;
+            for (u64 i = 0; i < show; i++) {
+                u64 n = net + i * block;
+                printf("%-4u %-18s %-16s %-16s %-16s\n", (unsigned) (i + 1), (numToIp(n) + "/" + to_string(newPrefix)).c_str(),
+                       numToIp(n + 1).c_str(), numToIp(n + block - 2).c_str(), numToIp(n + block - 1).c_str());
+            }
+            if (subnets > show) cout << "... (" << subnets - show << " more subnets not shown)\n";
+            fflush(stdout);
+        } catch (exception& e) {
+            cout << "Invalid input: " << e.what() << "\n";
+        }
+    }
+    return 0;
+}
+
+
+================================================================================
+FILE: TCP_Audio_Video_Transfer\MediaReceiver.cpp
+================================================================================
+/*
+ * Experiment 13 : Audio / Video File Transfer using TCP - RECEIVER
+ * Port 5014. Start this FIRST, then run MediaSender.
+ *
+ * Compile : g++ MediaReceiver.cpp -o MediaReceiver -lws2_32
+ * Run     : MediaReceiver
+ */
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <direct.h>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <winsock2.h>
+#pragma comment(lib, "ws2_32.lib")
+using namespace std;
+
+const int PORT = 5014;
+
+bool sendLine(SOCKET s, const string& line) {
+    string t = line + "\n";
+    return send(s, t.c_str(), (int)t.size(), 0) > 0;
+}
+
+bool recvLine(SOCKET s, string& line) {
+    line.clear();
+    char c;
+    while (recv(s, &c, 1, 0) > 0) {
+        if (c == '\n') return true;
+        if (c != '\r') line += c;
+    }
+    return !line.empty();
+}
+
+long long nowMs() {
+    return chrono::duration_cast<chrono::milliseconds>(chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+unsigned int crcTable[256];
+void crcInit() {
+    for (unsigned int i = 0; i < 256; i++) {
+        unsigned int c = i;
+        for (int k = 0; k < 8; k++) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : (c >> 1);
+        crcTable[i] = c;
+    }
+}
+unsigned int crcUpdate(unsigned int crc, const char* buf, size_t n) {
+    for (size_t i = 0; i < n; i++) crc = crcTable[(crc ^ (unsigned char)buf[i]) & 0xFF] ^ (crc >> 8);
+    return crc;
+}
+string hex32(unsigned int v) { char b[16]; snprintf(b, sizeof(b), "%08x", v); return b; }
+
+int main() {
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+    crcInit();
+    _mkdir("received_media");
+
+    SOCKET server = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = INADDR_ANY;
+    addr.sin_port = htons(PORT);
+    if (::bind(server, (sockaddr*)&addr, sizeof(addr)) != 0) {
+        cout << "bind() failed on port " << PORT << endl;
+        return 1;
+    }
+    listen(server, 5);
+    cout << "Media Receiver listening on TCP port " << PORT << endl;
+    cout << "Saving to folder : received_media" << endl;
+
+    while (true) {
+        cout << "\nWaiting for sender ..." << endl;
+        sockaddr_in cli{};
+        int cliLen = sizeof(cli);
+        SOCKET s = accept(server, (sockaddr*)&cli, &cliLen);
+        cout << "Sender connected : " << inet_ntoa(cli.sin_addr) << endl;
+
+        string type, name, sizeStr;
+        if (!recvLine(s, type) || !recvLine(s, name) || !recvLine(s, sizeStr)) { closesocket(s); continue; }
+        size_t slash = name.find_last_of("/\\");
+        if (slash != string::npos) name = name.substr(slash + 1);
+        long long size = stoll(sizeStr);
+        printf("Incoming %s file : %s  (%lld bytes = %.2f MB)\n", type.c_str(), name.c_str(), size, size / 1048576.0);
+
+        string path = "received_media/" + name;
+        ofstream out(path, ios::binary);
+        static char buf[65536];
+        unsigned int crc = 0xFFFFFFFFu;
+        long long done = 0, t0 = nowMs();
+        int lastPct = -1;
+        while (done < size) {
+            int want = (int)min<long long>(sizeof(buf), size - done);
+            int n = recv(s, buf, want, 0);
+            if (n <= 0) break;
+            out.write(buf, n);
+            crc = crcUpdate(crc, buf, (size_t)n);
+            done += n;
+            int pct = (int)(done * 100 / (size > 0 ? size : 1));
+            if (pct / 10 != lastPct / 10) { cout << "  received " << pct << "%" << endl; lastPct = pct; }
+        }
+        out.close();
+        long long ms = max(1LL, nowMs() - t0);
+        string senderCrc;
+        recvLine(s, senderCrc);
+        string myCrc = hex32(crc ^ 0xFFFFFFFFu);
+        printf("Received %lld bytes in %lld ms  (%.2f MB/s)\n", done, ms, (done / 1048576.0) / (ms / 1000.0));
+        cout << "Sender CRC-32   : " << senderCrc << "\n";
+        cout << "Receiver CRC-32 : " << myCrc << "\n";
+        bool ok = (senderCrc == myCrc) && done == size;
+        cout << (ok ? "Checksum MATCHED -> file received correctly. Open it from received_media."
+                    : "Checksum MISMATCH -> file corrupted!") << endl;
+        sendLine(s, ok ? "OK " + type + " file received, CRC-32 verified" : "FAILED checksum mismatch");
+        closesocket(s);
+    }
+    closesocket(server);
+    WSACleanup();
+    return 0;
+}
+
+
+================================================================================
+FILE: TCP_Audio_Video_Transfer\MediaSender.cpp
+================================================================================
+/*
+ * Experiment 13 : Audio / Video File Transfer using TCP - SENDER
+ * Start AFTER MediaReceiver.
+ *
+ * Compile : g++ MediaSender.cpp -o MediaSender -lws2_32
+ * Run     : MediaSender               (asks for receiver IP and file)
+ *           MediaSender 192.168.1.5 song.mp3
+ */
+#include <cctype>
+#include <chrono>
+#include <cstdio>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#pragma comment(lib, "ws2_32.lib")
+using namespace std;
+
+const int PORT = 5014;
+
+bool sendAll(SOCKET s, const char* data, size_t n) {
+    while (n > 0) {
+        int k = send(s, data, (int)n, 0);
+        if (k <= 0) return false;
+        data += k; n -= (size_t)k;
+    }
+    return true;
+}
+
+bool sendLine(SOCKET s, const string& line) {
+    string t = line + "\n";
+    return sendAll(s, t.c_str(), t.size());
+}
+
+bool recvLine(SOCKET s, string& line) {
+    line.clear();
+    char c;
+    while (recv(s, &c, 1, 0) > 0) {
+        if (c == '\n') return true;
+        if (c != '\r') line += c;
+    }
+    return !line.empty();
+}
+
+long long nowMs() {
+    return chrono::duration_cast<chrono::milliseconds>(chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+unsigned int crcTable[256];
+void crcInit() {
+    for (unsigned int i = 0; i < 256; i++) {
+        unsigned int c = i;
+        for (int k = 0; k < 8; k++) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : (c >> 1);
+        crcTable[i] = c;
+    }
+}
+unsigned int crcUpdate(unsigned int crc, const char* buf, size_t n) {
+    for (size_t i = 0; i < n; i++) crc = crcTable[(crc ^ (unsigned char)buf[i]) & 0xFF] ^ (crc >> 8);
+    return crc;
+}
+string hex32(unsigned int v) { char b[16]; snprintf(b, sizeof(b), "%08x", v); return b; }
+
+bool endsWith(const string& s, const string& e) {
+    return s.size() >= e.size() && s.compare(s.size() - e.size(), e.size(), e) == 0;
+}
+
+string typeOf(string n) {
+    for (char& c : n) c = (char)tolower((unsigned char)c);
+    const char* audio[] = {".mp3", ".wav", ".aac", ".m4a", ".ogg", ".flac", ".wma"};
+    const char* video[] = {".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm", ".3gp"};
+    for (const char* e : audio) if (endsWith(n, e)) return "AUDIO";
+    for (const char* e : video) if (endsWith(n, e)) return "VIDEO";
+    return "OTHER";
+}
+
+int main(int argc, char** argv) {
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+    crcInit();
+
+    string ip = (argc > 1) ? argv[1] : "";
+    if (ip.empty()) {
+        cout << "Enter receiver IP (press Enter for 127.0.0.1): ";
+        getline(cin, ip);
+        if (ip.empty()) ip = "127.0.0.1";
+    }
+
+    string path;
+    if (argc > 2) path = argv[2];
+    else {
+        cout << "Enter path of AUDIO or VIDEO file (e.g. song.mp3 / clip.mp4): ";
+        getline(cin, path);
+    }
+    string clean;
+    for (char c : path) if (c != '"' && c != '\r') clean += c;
+    path = clean;
+
+    ifstream in(path, ios::binary);
+    if (!in) { cout << "File not found: " << path << endl; return 1; }
+    in.seekg(0, ios::end);
+    long long size = (long long)in.tellg();
+    in.seekg(0, ios::beg);
+    size_t slash = path.find_last_of("/\\");
+    string name = (slash == string::npos) ? path : path.substr(slash + 1);
+    string type = typeOf(name);
+    if (type == "OTHER") cout << "Warning: not a known audio/video extension, sending anyway." << endl;
+    cout << "File type detected : " << type << endl;
+
+    SOCKET s = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(PORT);
+    inet_pton(AF_INET, ip.c_str(), &addr.sin_addr);
+    if (connect(s, (sockaddr*)&addr, sizeof(addr)) != 0) {
+        cout << "connect() failed." << endl;
+        return 1;
+    }
+    cout << "Connected to " << ip << ":" << PORT << endl;
+
+    sendLine(s, type);
+    sendLine(s, name);
+    sendLine(s, to_string(size));
+
+    static char buf[65536];
+    unsigned int crc = 0xFFFFFFFFu;
+    long long sent = 0, t0 = nowMs();
+    int lastPct = -1;
+    while (in) {
+        in.read(buf, sizeof(buf));
+        streamsize n = in.gcount();
+        if (n <= 0) break;
+        if (!sendAll(s, buf, (size_t)n)) { cout << "Connection lost!" << endl; return 1; }
+        crc = crcUpdate(crc, buf, (size_t)n);
+        sent += n;
+        int pct = (int)(sent * 100 / (size > 0 ? size : 1));
+        if (pct / 10 != lastPct / 10) { cout << "  sent " << pct << "%" << endl; lastPct = pct; }
+    }
+    string crcHex = hex32(crc ^ 0xFFFFFFFFu);
+    sendLine(s, crcHex);
+    cout << "Sent " << sent << " bytes in " << nowMs() - t0 << " ms. CRC-32 = " << crcHex << endl;
+
+    string reply;
+    recvLine(s, reply);
+    cout << "Receiver reply : " << reply << endl;
+    closesocket(s);
+    WSACleanup();
+    return 0;
+}
+
+
+================================================================================
+FILE: TCP_Calculator\ArithmeticClient.cpp
+================================================================================
+/*
+ * Experiment 12 (a) : Arithmetic Calculator - TCP CLIENT
+ * Start AFTER ArithmeticServer.
+ *
+ * Compile : g++ ArithmeticClient.cpp -o ArithmeticClient -lws2_32
+ * Run     : ArithmeticClient               (asks for server IP)
+ *           ArithmeticClient 192.168.1.5
+ */
+#include <iostream>
+#include <string>
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#pragma comment(lib, "ws2_32.lib")
+using namespace std;
+
+const int PORT = 5012;
+
+bool sendLine(SOCKET s, const string& line) {
+    string t = line + "\n";
+    return send(s, t.c_str(), (int)t.size(), 0) > 0;
+}
+
+bool recvLine(SOCKET s, string& line) {
+    line.clear();
+    char c;
+    while (recv(s, &c, 1, 0) > 0) {
+        if (c == '\n') return true;
+        if (c != '\r') line += c;
+    }
+    return !line.empty();
+}
+
+int main(int argc, char** argv) {
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+
+    string ip = (argc > 1) ? argv[1] : "";
+    if (ip.empty()) {
+        cout << "Enter server IP (press Enter for 127.0.0.1): ";
+        getline(cin, ip);
+        if (ip.empty()) ip = "127.0.0.1";
+    }
+
+    SOCKET s = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(PORT);
+    inet_pton(AF_INET, ip.c_str(), &addr.sin_addr);
+    if (connect(s, (sockaddr*)&addr, sizeof(addr)) != 0) {
+        cout << "connect() failed." << endl;
+        return 1;
+    }
+    cout << "Connected to calculator server " << ip << ":" << PORT << endl;
+
+    const char* ops[] = {"ADD", "SUB", "MUL", "DIV", "MOD", "POW"};
+    while (true) {
+        cout << "\n--- ARITHMETIC CALCULATOR ---\n";
+        cout << "1.Add  2.Subtract  3.Multiply  4.Divide  5.Modulus  6.Power  7.Exit\n";
+        cout << "Choice: ";
+        string t;
+        if (!getline(cin, t)) break;
+        int ch = 0;
+        try { ch = stoi(t); } catch (...) { ch = 0; }
+        if (ch == 7) break;
+        if (ch < 1 || ch > 6) { cout << "Invalid choice\n"; continue; }
+
+        string a, b;
+        cout << "Enter first number : ";
+        getline(cin, a);
+        cout << "Enter second number: ";
+        getline(cin, b);
+
+        string req = string(ops[ch - 1]) + " " + a + " " + b;
+        sendLine(s, req);
+        string res;
+        recvLine(s, res);
+        cout << "Sent to server : " << req << "\n";
+        cout << "Server answer  : " << res << endl;
+    }
+
+    sendLine(s, "EXIT");
+    closesocket(s);
+    WSACleanup();
+    cout << "Disconnected." << endl;
+    return 0;
+}
+
+
+================================================================================
+FILE: TCP_Calculator\ArithmeticServer.cpp
+================================================================================
+/*
+ * Experiment 12 (a) : Arithmetic Calculator - TCP SERVER
+ * Port 5012. Start this FIRST, then run ArithmeticClient.
+ *
+ * Compile : g++ ArithmeticServer.cpp -o ArithmeticServer -lws2_32
+ * Run     : ArithmeticServer
+ */
+#include <cctype>
+#include <cmath>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <winsock2.h>
+#pragma comment(lib, "ws2_32.lib")
+using namespace std;
+
+const int PORT = 5012;
+
+bool sendLine(SOCKET s, const string& line) {
+    string t = line + "\n";
+    return send(s, t.c_str(), (int)t.size(), 0) > 0;
+}
+
+bool recvLine(SOCKET s, string& line) {
+    line.clear();
+    char c;
+    while (recv(s, &c, 1, 0) > 0) {
+        if (c == '\n') return true;
+        if (c != '\r') line += c;
+    }
+    return !line.empty();
+}
+
+string num(double v) {
+    ostringstream o;
+    o.precision(10);
+    o << v;
+    return o.str();
+}
+
+string compute(const string& req) {
+    istringstream in(req);
+    string op, extra;
+    double a, b;
+    if (!(in >> op >> a >> b) || (in >> extra)) return "ERROR Format must be: OP a b";
+    for (char& c : op) c = (char)toupper((unsigned char)c);
+    if (op == "ADD") return "RESULT " + num(a + b);
+    if (op == "SUB") return "RESULT " + num(a - b);
+    if (op == "MUL") return "RESULT " + num(a * b);
+    if (op == "DIV") return b == 0 ? "ERROR Division by zero" : "RESULT " + num(a / b);
+    if (op == "MOD") return b == 0 ? "ERROR Modulo by zero" : "RESULT " + num(fmod(a, b));
+    if (op == "POW") return "RESULT " + num(pow(a, b));
+    return "ERROR Unknown operation " + op;
+}
+
+int main() {
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+
+    SOCKET server = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = INADDR_ANY;
+    addr.sin_port = htons(PORT);
+    if (::bind(server, (sockaddr*)&addr, sizeof(addr)) != 0) {
+        cout << "bind() failed on port " << PORT << endl;
+        return 1;
+    }
+    listen(server, 5);
+    cout << "Arithmetic Calculator Server on TCP port " << PORT << endl;
+
+    while (true) {
+        cout << "\nWaiting for client ..." << endl;
+        sockaddr_in cli{};
+        int cliLen = sizeof(cli);
+        SOCKET s = accept(server, (sockaddr*)&cli, &cliLen);
+        cout << "Client connected : " << inet_ntoa(cli.sin_addr) << endl;
+
+        string req;
+        while (recvLine(s, req)) {
+            if (req == "EXIT") break;
+            string res = compute(req);
+            cout << "Request: " << req << "   ->   " << res << endl;
+            sendLine(s, res);
+        }
+        closesocket(s);
+        cout << "Client disconnected." << endl;
+    }
+    closesocket(server);
+    WSACleanup();
+    return 0;
+}
+
+
+================================================================================
+FILE: TCP_Calculator\TrigClient.cpp
+================================================================================
+/*
+ * Experiment 12 (b) : Trigonometric Calculator - TCP CLIENT
+ * Start AFTER TrigServer.
+ *
+ * Compile : g++ TrigClient.cpp -o TrigClient -lws2_32
+ * Run     : TrigClient               (asks for server IP)
+ *           TrigClient 192.168.1.5
+ */
+#include <iostream>
+#include <string>
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#pragma comment(lib, "ws2_32.lib")
+using namespace std;
+
+const int PORT = 5013;
+
+bool sendLine(SOCKET s, const string& line) {
+    string t = line + "\n";
+    return send(s, t.c_str(), (int)t.size(), 0) > 0;
+}
+
+bool recvLine(SOCKET s, string& line) {
+    line.clear();
+    char c;
+    while (recv(s, &c, 1, 0) > 0) {
+        if (c == '\n') return true;
+        if (c != '\r') line += c;
+    }
+    return !line.empty();
+}
+
+int main(int argc, char** argv) {
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+
+    string ip = (argc > 1) ? argv[1] : "";
+    if (ip.empty()) {
+        cout << "Enter server IP (press Enter for 127.0.0.1): ";
+        getline(cin, ip);
+        if (ip.empty()) ip = "127.0.0.1";
+    }
+
+    SOCKET s = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(PORT);
+    inet_pton(AF_INET, ip.c_str(), &addr.sin_addr);
+    if (connect(s, (sockaddr*)&addr, sizeof(addr)) != 0) {
+        cout << "connect() failed." << endl;
+        return 1;
+    }
+    cout << "Connected to trigonometry server " << ip << ":" << PORT << endl;
+
+    const char* f[] = {"SIN", "COS", "TAN", "COSEC", "SEC", "COT", "ASIN", "ACOS", "ATAN"};
+    while (true) {
+        cout << "\n--- TRIGONOMETRIC CALCULATOR ---\n";
+        cout << "1.sin  2.cos  3.tan  4.cosec  5.sec  6.cot  (angle in degrees)\n";
+        cout << "7.sin^-1  8.cos^-1  9.tan^-1  (value -> answer in degrees)   10.Exit\n";
+        cout << "Choice: ";
+        string t;
+        if (!getline(cin, t)) break;
+        int ch = 0;
+        try { ch = stoi(t); } catch (...) { ch = 0; }
+        if (ch == 10) break;
+        if (ch < 1 || ch > 9) { cout << "Invalid choice\n"; continue; }
+
+        cout << (ch <= 6 ? "Enter angle in degrees: " : "Enter value: ");
+        string v;
+        getline(cin, v);
+
+        string req = string(f[ch - 1]) + " " + v;
+        sendLine(s, req);
+        string res;
+        recvLine(s, res);
+        cout << "Sent to server : " << req << "\n";
+        cout << "Server answer  : " << res << endl;
+    }
+
+    sendLine(s, "EXIT");
+    closesocket(s);
+    WSACleanup();
+    cout << "Disconnected." << endl;
+    return 0;
+}
+
+
+================================================================================
+FILE: TCP_Calculator\TrigServer.cpp
+================================================================================
+/*
+ * Experiment 12 (b) : Trigonometric Calculator - TCP SERVER
+ * Port 5013. Start this FIRST, then run TrigClient.
+ *
+ * Compile : g++ TrigServer.cpp -o TrigServer -lws2_32
+ * Run     : TrigServer
+ */
+#include <cctype>
+#include <cmath>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <winsock2.h>
+#pragma comment(lib, "ws2_32.lib")
+using namespace std;
+
+const int PORT = 5013;
+const double PI = 3.14159265358979323846;
+const double EPS = 1e-10;
+
+bool sendLine(SOCKET s, const string& line) {
+    string t = line + "\n";
+    return send(s, t.c_str(), (int)t.size(), 0) > 0;
+}
+
+bool recvLine(SOCKET s, string& line) {
+    line.clear();
+    char c;
+    while (recv(s, &c, 1, 0) > 0) {
+        if (c == '\n') return true;
+        if (c != '\r') line += c;
+    }
+    return !line.empty();
+}
+
+string num(double v) {
+    v = round(v * 1e6) / 1e6;
+    if (v == 0) v = 0; // avoid "-0"
+    ostringstream o;
+    o << v;
+    return o.str();
+}
+
+string compute(const string& req) {
+    istringstream in(req);
+    string f, extra;
+    double x;
+    if (!(in >> f >> x) || (in >> extra)) return "ERROR Format must be: FUNC value";
+    for (char& c : f) c = (char)toupper((unsigned char)c);
+
+    string xs = num(x);
+    double r = x * PI / 180.0;
+    double s = sin(r), c = cos(r);
+    if (fabs(s) < EPS) s = 0;
+    if (fabs(c) < EPS) c = 0;
+
+    if (f == "SIN")   return "RESULT " + num(s);
+    if (f == "COS")   return "RESULT " + num(c);
+    if (f == "TAN")   return c == 0 ? "ERROR tan(" + xs + ") is undefined"   : "RESULT " + num(s / c);
+    if (f == "COSEC") return s == 0 ? "ERROR cosec(" + xs + ") is undefined" : "RESULT " + num(1 / s);
+    if (f == "SEC")   return c == 0 ? "ERROR sec(" + xs + ") is undefined"   : "RESULT " + num(1 / c);
+    if (f == "COT")   return s == 0 ? "ERROR cot(" + xs + ") is undefined"   : "RESULT " + num(c / s);
+    if (f == "ASIN")  return fabs(x) > 1 ? "ERROR value must be between -1 and 1" : "RESULT " + num(asin(x) * 180 / PI) + " deg";
+    if (f == "ACOS")  return fabs(x) > 1 ? "ERROR value must be between -1 and 1" : "RESULT " + num(acos(x) * 180 / PI) + " deg";
+    if (f == "ATAN")  return "RESULT " + num(atan(x) * 180 / PI) + " deg";
+    return "ERROR Unknown function " + f;
+}
+
+int main() {
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+
+    SOCKET server = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = INADDR_ANY;
+    addr.sin_port = htons(PORT);
+    if (::bind(server, (sockaddr*)&addr, sizeof(addr)) != 0) {
+        cout << "bind() failed on port " << PORT << endl;
+        return 1;
+    }
+    listen(server, 5);
+    cout << "Trigonometric Calculator Server on TCP port " << PORT << endl;
+
+    while (true) {
+        cout << "\nWaiting for client ..." << endl;
+        sockaddr_in cli{};
+        int cliLen = sizeof(cli);
+        SOCKET s = accept(server, (sockaddr*)&cli, &cliLen);
+        cout << "Client connected : " << inet_ntoa(cli.sin_addr) << endl;
+
+        string req;
+        while (recvLine(s, req)) {
+            if (req == "EXIT") break;
+            string res = compute(req);
+            cout << "Request: " << req << "   ->   " << res << endl;
+            sendLine(s, res);
+        }
+        closesocket(s);
+        cout << "Client disconnected." << endl;
+    }
+    closesocket(server);
+    WSACleanup();
+    return 0;
+}
+
+
+================================================================================
+FILE: TCP_Hello_and_File_Transfer\FileClient.cpp
+================================================================================
+/*
+ * Experiment 11 (b) : File Transfer - TCP CLIENT
+ * Start AFTER FileServer.
+ *
+ * Compile : g++ FileClient.cpp -o FileClient -lws2_32
+ * Run     : FileClient               (asks for server IP and file path)
+ *           FileClient 192.168.1.5 sample.txt
+ */
+#include <chrono>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#pragma comment(lib, "ws2_32.lib")
+using namespace std;
+
+const int PORT = 5011;
+
+bool sendAll(SOCKET s, const char* data, size_t n) {
+    while (n > 0) {
+        int k = send(s, data, (int)n, 0);
+        if (k <= 0) return false;
+        data += k; n -= (size_t)k;
+    }
+    return true;
+}
+
+bool sendLine(SOCKET s, const string& line) {
+    string t = line + "\n";
+    return sendAll(s, t.c_str(), t.size());
+}
+
+bool recvLine(SOCKET s, string& line) {
+    line.clear();
+    char c;
+    while (recv(s, &c, 1, 0) > 0) {
+        if (c == '\n') return true;
+        if (c != '\r') line += c;
+    }
+    return !line.empty();
+}
+
+long long nowMs() {
+    return chrono::duration_cast<chrono::milliseconds>(chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+int main(int argc, char** argv) {
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+
+    string ip = (argc > 1) ? argv[1] : "";
+    if (ip.empty()) {
+        cout << "Enter server IP (press Enter for 127.0.0.1): ";
+        getline(cin, ip);
+        if (ip.empty()) ip = "127.0.0.1";
+    }
+
+    string path;
+    if (argc > 2) path = argv[2];
+    else {
+        cout << "Enter path of file to send (e.g. sample.txt): ";
+        getline(cin, path);
+    }
+    string clean;
+    for (char c : path) if (c != '"' && c != '\r') clean += c;
+    path = clean;
+
+    ifstream in(path, ios::binary);
+    if (!in) { cout << "File not found: " << path << endl; return 1; }
+    in.seekg(0, ios::end);
+    long long size = (long long)in.tellg();
+    in.seekg(0, ios::beg);
+    size_t slash = path.find_last_of("/\\");
+    string name = (slash == string::npos) ? path : path.substr(slash + 1);
+
+    SOCKET s = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(PORT);
+    inet_pton(AF_INET, ip.c_str(), &addr.sin_addr);
+    if (connect(s, (sockaddr*)&addr, sizeof(addr)) != 0) {
+        cout << "connect() failed." << endl;
+        return 1;
+    }
+    cout << "Connected to " << ip << ":" << PORT << endl;
+
+    sendLine(s, name);
+    sendLine(s, to_string(size));
+    char buf[8192];
+    long long sent = 0, t0 = nowMs();
+    while (in) {
+        in.read(buf, sizeof(buf));
+        streamsize n = in.gcount();
+        if (n <= 0) break;
+        if (!sendAll(s, buf, (size_t)n)) break;
+        sent += n;
+    }
+    cout << "Sent \"" << name << "\" : " << sent << " bytes in " << nowMs() - t0 << " ms" << endl;
+
+    string reply;
+    recvLine(s, reply);
+    cout << "Server reply : " << reply << endl;
+    closesocket(s);
+    WSACleanup();
+    return 0;
+}
+
+
+================================================================================
+FILE: TCP_Hello_and_File_Transfer\FileServer.cpp
+================================================================================
+/*
+ * Experiment 11 (b) : File Transfer - TCP SERVER
+ * Port 5011. Start this FIRST, then run FileClient.
+ *
+ * Compile : g++ FileServer.cpp -o FileServer -lws2_32
+ * Run     : FileServer
+ */
+#include <algorithm>
+#include <direct.h>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <winsock2.h>
+#pragma comment(lib, "ws2_32.lib")
+using namespace std;
+
+const int PORT = 5011;
+
+bool sendLine(SOCKET s, const string& line) {
+    string t = line + "\n";
+    return send(s, t.c_str(), (int)t.size(), 0) > 0;
+}
+
+bool recvLine(SOCKET s, string& line) {
+    line.clear();
+    char c;
+    while (recv(s, &c, 1, 0) > 0) {
+        if (c == '\n') return true;
+        if (c != '\r') line += c;
+    }
+    return !line.empty();
+}
+
+int main() {
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+    _mkdir("received_files");
+
+    SOCKET server = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = INADDR_ANY;
+    addr.sin_port = htons(PORT);
+    if (::bind(server, (sockaddr*)&addr, sizeof(addr)) != 0) {
+        cout << "bind() failed on port " << PORT << endl;
+        return 1;
+    }
+    listen(server, 5);
+    cout << "File Server listening on TCP port " << PORT << endl;
+    cout << "Files will be saved in the folder : received_files" << endl;
+
+    while (true) {
+        cout << "\nWaiting for a client ..." << endl;
+        sockaddr_in cli{};
+        int cliLen = sizeof(cli);
+        SOCKET s = accept(server, (sockaddr*)&cli, &cliLen);
+        cout << "Client connected : " << inet_ntoa(cli.sin_addr) << endl;
+
+        string name, sizeStr;
+        if (!recvLine(s, name) || !recvLine(s, sizeStr)) { closesocket(s); continue; }
+        size_t slash = name.find_last_of("/\\");
+        if (slash != string::npos) name = name.substr(slash + 1);
+        long long size = stoll(sizeStr);
+        cout << "Receiving \"" << name << "\" (" << size << " bytes) ..." << endl;
+
+        string path = "received_files/" + name;
+        ofstream out(path, ios::binary);
+        char buf[8192];
+        long long done = 0;
+        while (done < size) {
+            int want = (int)min<long long>(sizeof(buf), size - done);
+            int n = recv(s, buf, want, 0);
+            if (n <= 0) break;
+            out.write(buf, n);
+            done += n;
+        }
+        out.close();
+        cout << "Saved " << done << " bytes to " << path << endl;
+        sendLine(s, done == size ? "File received successfully (" + to_string(done) + " bytes)"
+                                 : "Transfer incomplete!");
+        closesocket(s);
+    }
+    closesocket(server);
+    WSACleanup();
+    return 0;
+}
+
+
+================================================================================
+FILE: TCP_Hello_and_File_Transfer\HelloClient.cpp
+================================================================================
+/*
+ * Experiment 11 (a) : Say Hello to each other - TCP CLIENT
+ * Start AFTER HelloServer.
+ *
+ * Compile : g++ HelloClient.cpp -o HelloClient -lws2_32
+ * Run     : HelloClient               (asks for server IP)
+ *           HelloClient 192.168.1.5
+ */
+#include <iostream>
+#include <string>
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#pragma comment(lib, "ws2_32.lib")
+using namespace std;
+
+const int PORT = 5010;
+
+bool sendLine(SOCKET s, const string& line) {
+    string t = line + "\n";
+    return send(s, t.c_str(), (int)t.size(), 0) > 0;
+}
+
+bool recvLine(SOCKET s, string& line) {
+    line.clear();
+    char c;
+    while (recv(s, &c, 1, 0) > 0) {
+        if (c == '\n') return true;
+        if (c != '\r') line += c;
+    }
+    return !line.empty();
+}
+
+int main(int argc, char** argv) {
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+
+    string ip = (argc > 1) ? argv[1] : "";
+    if (ip.empty()) {
+        cout << "Enter server IP (press Enter for 127.0.0.1): ";
+        getline(cin, ip);
+        if (ip.empty()) ip = "127.0.0.1";
+    }
+
+    SOCKET s = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(PORT);
+    inet_pton(AF_INET, ip.c_str(), &addr.sin_addr);
+    if (connect(s, (sockaddr*)&addr, sizeof(addr)) != 0) {
+        cout << "connect() failed - is the server running?" << endl;
+        return 1;
+    }
+    cout << "Connected to server " << ip << ":" << PORT << endl;
+
+    char host[256] = "client";
+    gethostname(host, sizeof(host));
+    string hello = string("Hello Server! This is client ") + host;
+    sendLine(s, hello);
+    cout << "Sent        : " << hello << endl;
+
+    string reply;
+    recvLine(s, reply);
+    cout << "Server says : " << reply << endl;
+
+    cout << "\n(You can keep chatting. Type 'bye' to end.)" << endl;
+    while (true) {
+        cout << "Client : ";
+        string m;
+        if (!getline(cin, m)) break;
+        sendLine(s, m);
+        if (m == "bye" || m == "BYE") break;
+        string r;
+        if (!recvLine(s, r)) break;
+        cout << "Server : " << r << endl;
+        if (r == "bye" || r == "BYE") break;
+    }
+
+    closesocket(s);
+    WSACleanup();
+    cout << "Connection closed." << endl;
+    return 0;
+}
+
+
+================================================================================
+FILE: TCP_Hello_and_File_Transfer\HelloServer.cpp
+================================================================================
+/*
+ * Experiment 11 (a) : Say Hello to each other - TCP SERVER
+ * Port 5010. Start this FIRST, then run HelloClient.
+ *
+ * Compile : g++ HelloServer.cpp -o HelloServer -lws2_32
+ * Run     : HelloServer
+ */
+#include <iostream>
+#include <string>
+#include <winsock2.h>
+#pragma comment(lib, "ws2_32.lib")
+using namespace std;
+
+const int PORT = 5010;
+
+bool sendLine(SOCKET s, const string& line) {
+    string t = line + "\n";
+    return send(s, t.c_str(), (int)t.size(), 0) > 0;
+}
+
+bool recvLine(SOCKET s, string& line) {
+    line.clear();
+    char c;
+    while (recv(s, &c, 1, 0) > 0) {
+        if (c == '\n') return true;
+        if (c != '\r') line += c;
+    }
+    return !line.empty();
+}
+
+int main() {
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+
+    SOCKET server = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = INADDR_ANY;
+    addr.sin_port = htons(PORT);
+    if (::bind(server, (sockaddr*)&addr, sizeof(addr)) != 0) {
+        cout << "bind() failed\n";
+        return 1;
+    }
+
+    listen(server, 5);
+    cout << "Hello Server is listening on TCP port " << PORT << " ..." << endl;
+
+    sockaddr_in cli{};
+    int len = sizeof(cli);
+    SOCKET client = accept(server, (sockaddr*)&cli, &len);
+    cout << "Client connected from " << inet_ntoa(cli.sin_addr) << ":" << ntohs(cli.sin_port) << endl;
+
+    string msg;
+    recvLine(client, msg);
+    cout << "Client says : " << msg << endl;
+
+    char host[256] = "server";
+    gethostname(host, sizeof(host));
+    string reply = string("Hello Client! This is server ") + host;
+    sendLine(client, reply);
+    cout << "Sent        : " << reply << endl;
+
+    cout << "\n(You can keep chatting. Type 'bye' to end.)" << endl;
+    while (recvLine(client, msg)) {
+        cout << "Client : " << msg << endl;
+        if (msg == "bye" || msg == "BYE") break;
+        cout << "Server : ";
+        string r;
+        if (!getline(cin, r)) break;
+        sendLine(client, r);
+        if (r == "bye" || r == "BYE") break;
+    }
+
+    closesocket(client);
+    closesocket(server);
+    WSACleanup();
+    cout << "Connection closed." << endl;
+    return 0;
+}
+
+
+================================================================================
+FILE: TCP_Multithreaded_Chat\TcpChatClient.cpp
+================================================================================
+/*
+ * Experiment 19 : Multithreaded Chat Application using TCP - CLIENT
+ * Run multiple copies in separate terminals. Start AFTER TcpChatServer.
+ *
+ * Compile : g++ TcpChatClient.cpp -o TcpChatClient -lws2_32
+ * Run     : TcpChatClient               (asks for server IP)
+ *           TcpChatClient 192.168.1.5
+ */
+#include <chrono>
+#include <cstdlib>
+#include <iostream>
+#include <string>
+#include <thread>
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#pragma comment(lib, "ws2_32.lib")
+using namespace std;
+
+const int PORT = 5020;
+
+bool sendLine(SOCKET s, const string& line) {
+    string t = line + "\n";
+    return send(s, t.c_str(), (int)t.size(), 0) > 0;
+}
+
+bool recvLine(SOCKET s, string& line) {
+    line.clear();
+    char c;
+    while (recv(s, &c, 1, 0) > 0) {
+        if (c == '\n') return true;
+        if (c != '\r') line += c;
+    }
+    return !line.empty();
+}
+
+void receiver(SOCKET sock) {
+    string msg;
+    while (recvLine(sock, msg)) cout << msg << endl;
+    cout << "Disconnected from server." << endl;
+    exit(0);
+}
+
+int main(int argc, char** argv) {
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+
+    string ip = (argc > 1) ? argv[1] : "";
+    if (ip.empty()) {
+        cout << "Enter server IP (press Enter for 127.0.0.1): ";
+        getline(cin, ip);
+        if (ip.empty()) ip = "127.0.0.1";
+    }
+
+    cout << "Enter your name: ";
+    string name;
+    getline(cin, name);
+    if (!name.empty() && name.back() == '\r') name.pop_back();
+
+    SOCKET sock = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(PORT);
+    inet_pton(AF_INET, ip.c_str(), &addr.sin_addr);
+    if (connect(sock, (sockaddr*)&addr, sizeof(addr)) != 0) {
+        cout << "connect() failed." << endl;
+        return 1;
+    }
+
+    sendLine(sock, name);
+    thread(receiver, sock).detach();
+
+    string m;
+    while (getline(cin, m)) {
+        if (!m.empty() && m.back() == '\r') m.pop_back();
+        sendLine(sock, m);
+        if (m == "/quit") break;
+    }
+
+    this_thread::sleep_for(chrono::milliseconds(200));
+    closesocket(sock);
+    WSACleanup();
+    return 0;
+}
+
+
+================================================================================
+FILE: TCP_Multithreaded_Chat\TcpChatServer.cpp
+================================================================================
+/*
+ * Experiment 19 : Multithreaded Chat Application using TCP - SERVER
+ * Port 5020. Start this FIRST, then run multiple TcpChatClient instances.
+ *
+ * Compile : g++ TcpChatServer.cpp -o TcpChatServer -lws2_32
+ * Run     : TcpChatServer
+ */
+#include <iostream>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+#include <winsock2.h>
+#pragma comment(lib, "ws2_32.lib")
+using namespace std;
+
+const int PORT = 5020;
+
+vector<SOCKET> clients;
+mutex clientsLock;
+int threadCounter = 0;
+
+bool sendLine(SOCKET s, const string& line) {
+    string t = line + "\n";
+    return send(s, t.c_str(), (int)t.size(), 0) > 0;
+}
+
+bool recvLine(SOCKET s, string& line) {
+    line.clear();
+    char c;
+    while (recv(s, &c, 1, 0) > 0) {
+        if (c == '\n') return true;
+        if (c != '\r') line += c;
+    }
+    return !line.empty();
+}
+
+void broadcast(const string& msg, SOCKET except) {
+    lock_guard<mutex> lk(clientsLock);
+    cout << msg << endl;
+    for (SOCKET c : clients) if (c != except) sendLine(c, msg);
+}
+
+void clientHandler(SOCKET s, string ip, int threadNo) {
+    string name;
+    if (recvLine(s, name)) {
+        int online = 0;
+        {
+            lock_guard<mutex> lk(clientsLock);
+            clients.push_back(s);
+            online = (int)clients.size();
+        }
+        sendLine(s, "Welcome " + name + "! " + to_string(online) + " user(s) online. Type /quit to leave.");
+        broadcast("*** " + name + " joined the chat (" + ip + ") [handler thread #" + to_string(threadNo) + "]", s);
+
+        string msg;
+        while (recvLine(s, msg)) {
+            if (msg == "/quit") break;
+            broadcast(name + ": " + msg, s);
+        }
+        {
+            lock_guard<mutex> lk(clientsLock);
+            for (size_t i = 0; i < clients.size(); i++)
+                if (clients[i] == s) { clients.erase(clients.begin() + i); break; }
+        }
+        broadcast("*** " + name + " left the chat", INVALID_SOCKET);
+    }
+    closesocket(s);
+}
+
+int main() {
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+
+    SOCKET server = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = INADDR_ANY;
+    addr.sin_port = htons(PORT);
+    if (::bind(server, (sockaddr*)&addr, sizeof(addr)) != 0) {
+        cout << "bind() failed on port " << PORT << endl;
+        return 1;
+    }
+    listen(server, 5);
+    cout << "Multithreaded TCP Chat Server running on port " << PORT << endl;
+
+    while (true) {
+        sockaddr_in cli{};
+        int cliLen = sizeof(cli);
+        SOCKET s = accept(server, (sockaddr*)&cli, &cliLen);
+        if (s == INVALID_SOCKET) continue;
+        thread(clientHandler, s, string(inet_ntoa(cli.sin_addr)), ++threadCounter).detach();
+    }
+
+    closesocket(server);
+    WSACleanup();
+    return 0;
+}
+
+
+================================================================================
+FILE: UDP_File_Transfer\UdpFileReceiver.cpp
+================================================================================
+/*
+ * Experiment 14 : File Transfer (script, text, audio, video) using UDP - RECEIVER
+ * UDP port 5015. Start this FIRST, then run UdpFileSender.
+ *
+ * Compile : g++ UdpFileReceiver.cpp -o UdpFileReceiver -lws2_32
+ * Run     : UdpFileReceiver
+ */
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <direct.h>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <winsock2.h>
+#pragma comment(lib, "ws2_32.lib")
+using namespace std;
+
+const int PORT = 5015;
+const unsigned int ACK_START = 0xFFFFFFFFu, ACK_END = 0xFFFFFFFEu;
+
+long long nowMs() {
+    return chrono::duration_cast<chrono::milliseconds>(chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+unsigned int crcTable[256];
+void crcInit() {
+    for (unsigned int i = 0; i < 256; i++) {
+        unsigned int c = i;
+        for (int k = 0; k < 8; k++) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : (c >> 1);
+        crcTable[i] = c;
+    }
+}
+unsigned int crcUpdate(unsigned int crc, const char* buf, size_t n) {
+    for (size_t i = 0; i < n; i++) crc = crcTable[(crc ^ (unsigned char)buf[i]) & 0xFF] ^ (crc >> 8);
+    return crc;
+}
+
+unsigned int getU32(const string& p, size_t off) {
+    unsigned int v;
+    memcpy(&v, p.data() + off, 4);
+    return ntohl(v);
+}
+
+void sendAck(SOCKET sock, const sockaddr_in& to, unsigned int seq) {
+    string a(5, '\0');
+    a[0] = 4;
+    unsigned int n = htonl(seq);
+    memcpy(&a[1], &n, 4);
+    sendto(sock, a.data(), (int)a.size(), 0, (sockaddr*)&to, sizeof(to));
+}
+
+int main() {
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+    crcInit();
+    _mkdir("udp_received");
+
+    SOCKET sock = socket(AF_INET, SOCK_DGRAM, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = INADDR_ANY;
+    addr.sin_port = htons(PORT);
+    if (::bind(sock, (sockaddr*)&addr, sizeof(addr)) != 0) {
+        cout << "bind() failed on UDP port " << PORT << endl;
+        return 1;
+    }
+    cout << "UDP File Receiver listening on UDP port " << PORT << endl;
+    cout << "Saving to folder : udp_received" << endl;
+
+    bool active = false;
+    string name;
+    long long size = 0, received = 0, t0 = 0;
+    unsigned int chunks = 0, expected = 0, crc = 0;
+    ofstream out;
+    char buf[65536];
+
+    while (true) {
+        sockaddr_in from{};
+        int fromLen = sizeof(from);
+        int lenRecv = recvfrom(sock, buf, sizeof(buf), 0, (sockaddr*)&from, &fromLen);
+        if (lenRecv <= 0) continue;
+        string p(buf, lenRecv);
+        int type = p[0];
+
+        if (type == 1 && p.size() >= 3) { // START
+            unsigned short nl;
+            memcpy(&nl, p.data() + 1, 2);
+            nl = ntohs(nl);
+            string n = p.substr(3, nl);
+            size_t slash = n.find_last_of("/\\");
+            if (slash != string::npos) n = n.substr(slash + 1);
+            long long sz = ((long long)getU32(p, 3 + nl) << 32) | getU32(p, 7 + nl);
+            unsigned int ch = getU32(p, 11 + nl);
+            if (!active) {
+                name = n; size = sz; chunks = ch; expected = 0; received = 0;
+                out.open("udp_received/" + name, ios::binary | ios::trunc);
+                crc = 0xFFFFFFFFu;
+                active = true;
+                t0 = nowMs();
+                cout << "\nReceiving \"" << name << "\" from " << inet_ntoa(from.sin_addr) << " : "
+                     << size << " bytes in " << chunks << " datagrams" << endl;
+            }
+            sendAck(sock, from, ACK_START);
+        } else if (type == 2 && active && p.size() >= 9) { // DATA
+            unsigned int seq = getU32(p, 1);
+            unsigned int len = getU32(p, 5);
+            if (seq == expected && p.size() >= 9 + len) {
+                out.write(p.data() + 9, len);
+                crc = crcUpdate(crc, p.data() + 9, len);
+                received += len;
+                expected++;
+                if (chunks >= 10 && expected % (chunks / 10) == 0)
+                    cout << "  " << (expected * 100ULL / chunks) << "% (" << expected << "/" << chunks << " datagrams)" << endl;
+            }
+            sendAck(sock, from, seq);
+        } else if (type == 3 && p.size() >= 5) { // END
+            if (active) {
+                unsigned int senderCrc = getU32(p, 1);
+                out.close();
+                active = false;
+                unsigned int myCrc = crc ^ 0xFFFFFFFFu;
+                printf("Done: %lld bytes in %lld ms\n", received, nowMs() - t0);
+                printf("Sender CRC-32   : %08x\n", senderCrc);
+                printf("Receiver CRC-32 : %08x\n", myCrc);
+                cout << (senderCrc == myCrc ? "File \"" + name + "\" received CORRECTLY."
+                                            : "File \"" + name + "\" CORRUPTED!") << endl;
+            }
+            sendAck(sock, from, ACK_END);
+        }
+    }
+
+    closesocket(sock);
+    WSACleanup();
+    return 0;
+}
+
+
+================================================================================
+FILE: UDP_File_Transfer\UdpFileSender.cpp
+================================================================================
+/*
+ * Experiment 14 : File Transfer (script, text, audio, video) using UDP - SENDER
+ * Start AFTER UdpFileReceiver.
+ *
+ * Compile : g++ UdpFileSender.cpp -o UdpFileSender -lws2_32
+ * Run     : UdpFileSender               (asks for receiver IP)
+ *           UdpFileSender 192.168.1.5
+ */
+#include <cctype>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#pragma comment(lib, "ws2_32.lib")
+using namespace std;
+
+const int PORT = 5015;
+const int CHUNK = 1400;
+const int TIMEOUT_MS = 500;
+const int MAX_RETRIES = 20;
+const unsigned int ACK_START = 0xFFFFFFFFu, ACK_END = 0xFFFFFFFEu;
+
+SOCKET sock;
+sockaddr_in to{};
+int retransmissions = 0;
+
+long long nowMs() {
+    return chrono::duration_cast<chrono::milliseconds>(chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+unsigned int crcTable[256];
+void crcInit() {
+    for (unsigned int i = 0; i < 256; i++) {
+        unsigned int c = i;
+        for (int k = 0; k < 8; k++) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : (c >> 1);
+        crcTable[i] = c;
+    }
+}
+unsigned int crcUpdate(unsigned int crc, const char* buf, size_t n) {
+    for (size_t i = 0; i < n; i++) crc = crcTable[(crc ^ (unsigned char)buf[i]) & 0xFF] ^ (crc >> 8);
+    return crc;
+}
+
+void putU32(string& p, unsigned int v) { v = htonl(v); p.append((const char*)&v, 4); }
+
+bool endsWith(const string& s, const string& e) {
+    return s.size() >= e.size() && s.compare(s.size() - e.size(), e.size(), e) == 0;
+}
+
+string category(string n) {
+    for (char& c : n) c = (char)tolower((unsigned char)c);
+    const char* script[] = {".bat", ".cmd", ".ps1", ".sh", ".py", ".js", ".java", ".c", ".cpp", ".html"};
+    const char* text[]   = {".txt", ".csv", ".log", ".md", ".json", ".xml"};
+    const char* audio[]  = {".mp3", ".wav", ".aac", ".m4a", ".ogg", ".flac", ".wma"};
+    const char* video[]  = {".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm", ".3gp"};
+    for (const char* e : script) if (endsWith(n, e)) return "SCRIPT";
+    for (const char* e : text)   if (endsWith(n, e)) return "TEXT";
+    for (const char* e : audio)  if (endsWith(n, e)) return "AUDIO";
+    for (const char* e : video)  if (endsWith(n, e)) return "VIDEO";
+    return "OTHER";
+}
+
+bool sendReliable(const string& pkt, unsigned int expectAck) {
+    char buf[64];
+    for (int attempt = 0; attempt < MAX_RETRIES; attempt++) {
+        if (attempt > 0) retransmissions++;
+        sendto(sock, pkt.data(), (int)pkt.size(), 0, (sockaddr*)&to, sizeof(to));
+        long long deadline = nowMs() + TIMEOUT_MS;
+        while (true) {
+            long long left = deadline - nowMs();
+            if (left <= 0) break;
+            DWORD tv = (DWORD)left;
+            setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv, sizeof(tv));
+            sockaddr_in from{};
+            int fromLen = sizeof(from);
+            int n = recvfrom(sock, buf, sizeof(buf), 0, (sockaddr*)&from, &fromLen);
+            if (n <= 0) break;
+            if (n >= 5 && buf[0] == 4) {
+                unsigned int v;
+                memcpy(&v, buf + 1, 4);
+                if (ntohl(v) == expectAck) return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool sendFile(const string& path) {
+    ifstream in(path, ios::binary);
+    if (!in) { cout << "File not found: " << path << endl; return false; }
+    in.seekg(0, ios::end);
+    long long size = (long long)in.tellg();
+    in.seekg(0, ios::beg);
+    size_t slash = path.find_last_of("/\\");
+    string name = (slash == string::npos) ? path : path.substr(slash + 1);
+    unsigned int chunks = (unsigned int)((size + CHUNK - 1) / CHUNK);
+
+    cout << "Sending [" << category(name) << "] \"" << name << "\" : " << size << " bytes, "
+         << chunks << " datagrams of up to " << CHUNK << " bytes" << endl;
+    retransmissions = 0;
+    long long t0 = nowMs();
+
+    string p(1, (char)1); // START
+    unsigned short nl = htons((unsigned short)name.size());
+    p.append((const char*)&nl, 2);
+    p += name;
+    putU32(p, (unsigned int)(size >> 32));
+    putU32(p, (unsigned int)(size & 0xFFFFFFFF));
+    putU32(p, chunks);
+    if (!sendReliable(p, ACK_START)) { cout << "ERROR: no ACK from receiver. Is it running?" << endl; return false; }
+
+    unsigned int crc = 0xFFFFFFFFu;
+    char chunk[CHUNK];
+    for (unsigned int seq = 0; seq < chunks; seq++) { // DATA
+        in.read(chunk, CHUNK);
+        unsigned int n = (unsigned int)in.gcount();
+        crc = crcUpdate(crc, chunk, n);
+        string d(1, (char)2);
+        putU32(d, seq);
+        putU32(d, n);
+        d.append(chunk, n);
+        if (!sendReliable(d, seq)) { cout << "ERROR: receiver stopped answering." << endl; return false; }
+        if (chunks >= 10 && (seq + 1) % (chunks / 10) == 0)
+            cout << "  " << ((seq + 1) * 100ULL / chunks) << "% sent" << endl;
+    }
+
+    unsigned int finalCrc = crc ^ 0xFFFFFFFFu; // END
+    string e(1, (char)3);
+    putU32(e, finalCrc);
+    if (!sendReliable(e, ACK_END)) { cout << "ERROR: END not acknowledged." << endl; return false; }
+    printf("Finished in %lld ms, retransmissions = %d, CRC-32 = %08x\n", nowMs() - t0, retransmissions, finalCrc);
+    return true;
+}
+
+int main(int argc, char** argv) {
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+    crcInit();
+
+    string ip = (argc > 1) ? argv[1] : "";
+    if (ip.empty()) {
+        cout << "Enter receiver IP (press Enter for 127.0.0.1): ";
+        getline(cin, ip);
+        if (ip.empty()) ip = "127.0.0.1";
+    }
+
+    sock = socket(AF_INET, SOCK_DGRAM, 0);
+    to.sin_family = AF_INET;
+    to.sin_port = htons(PORT);
+    inet_pton(AF_INET, ip.c_str(), &to.sin_addr);
+
+    while (true) {
+        cout << "\nEnter file path to send (script/text/audio/video) or 'exit': ";
+        string path;
+        if (!getline(cin, path)) break;
+        string clean;
+        for (char c : path) if (c != '"' && c != '\r') clean += c;
+        if (clean == "exit" || clean == "EXIT") break;
+        if (clean.empty()) continue;
+        sendFile(clean);
+    }
+
+    closesocket(sock);
+    WSACleanup();
+    cout << "Sender closed." << endl;
+    return 0;
+}
+
+
+================================================================================
+FILE: UDP_Multithreaded_Chat\UdpChatPeer.cpp
+================================================================================
+/*
+ * Experiment 20 : Multithreaded Peer-to-Peer Chat using UDP
+ * Run in two terminals (same PC) or on two PCs.
+ *
+ * Compile : g++ UdpChatPeer.cpp -o UdpChatPeer -lws2_32
+ * Run     : UdpChatPeer 6001 127.0.0.1 6002    (terminal 1)
+ *           UdpChatPeer 6002 127.0.0.1 6001    (terminal 2)
+ */
+#include <cstdlib>
+#include <iostream>
+#include <string>
+#include <thread>
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#pragma comment(lib, "ws2_32.lib")
+using namespace std;
+
+SOCKET sock;
+volatile bool running = true;
+
+void receiver() {
+    char buf[4096];
+    while (running) {
+        sockaddr_in from{};
+        int fromLen = sizeof(from);
+        int n = recvfrom(sock, buf, sizeof(buf) - 1, 0, (sockaddr*)&from, &fromLen);
+        if (n <= 0) { if (!running) break; continue; }
+        buf[n] = '\0';
+        cout << "[" << inet_ntoa(from.sin_addr) << ":" << ntohs(from.sin_port) << "] " << buf << endl;
+    }
+}
+
+string ask(const string& prompt) {
+    cout << prompt;
+    string t;
+    getline(cin, t);
+    if (!t.empty() && t.back() == '\r') t.pop_back();
+    return t;
+}
+
+int main(int argc, char** argv) {
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+
+    int myPort, otherPort;
+    string otherIp;
+    if (argc == 4) {
+        myPort = stoi(argv[1]);
+        otherIp = argv[2];
+        otherPort = stoi(argv[3]);
+    } else {
+        myPort = stoi(ask("My UDP port (e.g. 6001): "));
+        otherIp = ask("Other peer IP (e.g. 127.0.0.1): ");
+        otherPort = stoi(ask("Other peer UDP port (e.g. 6002): "));
+    }
+    string name = ask("Your name: ");
+
+    sock = socket(AF_INET, SOCK_DGRAM, 0);
+    sockaddr_in myAddr{};
+    myAddr.sin_family = AF_INET;
+    myAddr.sin_addr.s_addr = INADDR_ANY;
+    myAddr.sin_port = htons((unsigned short)myPort);
+    if (::bind(sock, (sockaddr*)&myAddr, sizeof(myAddr)) != 0) {
+        cout << "bind() failed on UDP port " << myPort << endl;
+        return 1;
+    }
+
+    sockaddr_in other{};
+    other.sin_family = AF_INET;
+    other.sin_port = htons((unsigned short)otherPort);
+    inet_pton(AF_INET, otherIp.c_str(), &other.sin_addr);
+
+    cout << "UDP chat started. Listening on port " << myPort << ", sending to "
+         << otherIp << ":" << otherPort << ". Type /quit to exit.\n" << endl;
+
+    thread(receiver).detach();
+
+    string online = "*** " + name + " is online";
+    sendto(sock, online.c_str(), (int)online.size(), 0, (sockaddr*)&other, sizeof(other));
+
+    string m;
+    while (getline(cin, m)) {
+        if (!m.empty() && m.back() == '\r') m.pop_back();
+        if (m == "/quit") {
+            string bye = "*** " + name + " left the chat";
+            sendto(sock, bye.c_str(), (int)bye.size(), 0, (sockaddr*)&other, sizeof(other));
+            break;
+        }
+        string msg = name + ": " + m;
+        sendto(sock, msg.c_str(), (int)msg.size(), 0, (sockaddr*)&other, sizeof(other));
+    }
+
+    running = false;
+    closesocket(sock);
+    WSACleanup();
+    cout << "Chat closed." << endl;
+    return 0;
+}
+
+
